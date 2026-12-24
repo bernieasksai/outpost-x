@@ -319,6 +319,8 @@
 
   window.addEventListener('keydown', (e) => {
     const code = e.code;
+    // OS key auto-repeat must not re-arm the one-shot Q / F edge flags while the key is held.
+    if (e.repeat && (code === 'KeyQ' || code === 'KeyF')) return;
     keys.add(code);
     if (screen === 'title') {
       if (code === 'Digit1') { selectedVehicle = 'heli'; renderVehicleCards(); }
@@ -608,21 +610,34 @@
 
     if (screen === 'playing') {
       const localInp = gatherLocalInput();
+      // Edge-triggered flags (double-tap / Q / F) are one-shot. Sample them BEFORE stepping:
+      // sim.step consumes and clears them on the stored input object (which is localInp for
+      // solo/host), so reading localInp after the step would miss them and never clear the
+      // touch/key state, re-triggering the ability every frame.
+      const edgeBoost = !!localInp.doubleBoost;
+      const edgeSpecial = !!localInp.doubleSpecial;
+      let edgeConsumed = false;
       if (net.role === 'guest') {
         net.sendGuestInput(localInp);
+        edgeConsumed = true; // sent once in this frame's packet
       } else {
         sim.inputs[net.localSlot] = localInp;
         accum += dt;
+        let stepped = 0;
         while (accum >= FIXED_DT) {
           sim.step(FIXED_DT);
           accum -= FIXED_DT;
+          stepped++;
           hostBroadcastAfterStep();
         }
+        // Only clear once the sim actually ran a tick with this input; if no tick ran this
+        // frame (or the sim is paused/cleared), keep the edge pending for the next tick.
+        edgeConsumed = stepped > 0 && !sim.paused && !sim.gameOver && !sim.missionCleared;
       }
-      // Edge-triggered flags (double-tap / Q / F) are one-shot: clear them for guests too,
-      // right after the input packet was sent, so they are not re-sent every frame.
-      if (localInp.doubleBoost) { keys.delete('KeyQ'); touchState.doubleBoost = false; }
-      if (localInp.doubleSpecial) { keys.delete('KeyF'); touchState.doubleSpecial = false; }
+      if (edgeConsumed) {
+        if (edgeBoost) { keys.delete('KeyQ'); touchState.doubleBoost = false; }
+        if (edgeSpecial) { keys.delete('KeyF'); touchState.doubleSpecial = false; }
+      }
       drainEvents();
       updateHud();
     } else if (screen === 'clear') {

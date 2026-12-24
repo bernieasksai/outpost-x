@@ -679,6 +679,81 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
     assert(edgeRes.hostStored.changes === 1 && !edgeRes.hostStored.flagLeft, 'Stored guest flag re-triggered on host: ' + JSON.stringify(edgeRes));
     pass('Co-op Guest Edge Flags (Q / F / touch double-tap) Sent Once & Cleared', JSON.stringify(edgeRes));
 
+
+    // 19. P1 regression: solo + co-op host touch double-tap and Q/F hold trigger exactly once
+    const soloHostEdge = await page.evaluate(async () => {
+      const net = window.OUTPOST.net;
+      const sim = window.OUTPOST.sim;
+      const waitFrames = (n) => new Promise(res => { let k = 0; const f = () => (++k >= n ? res() : requestAnimationFrame(f)); requestAnimationFrame(f); });
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      const out = {};
+      let siegeCalls = 0, alphaCalls = 0;
+      const oSiege = sim.toggleTankSiege.bind(sim), oAlpha = sim.triggerMechAlphaStrike.bind(sim);
+      sim.toggleTankSiege = (p) => { const r = oSiege(p); if (r !== false) siegeCalls++; return r; };
+      sim.triggerMechAlphaStrike = (p) => { const r = oAlpha(p); if (r !== false) alphaCalls++; return r; };
+      const tap = (id) => { const b = document.getElementById(id); b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 9 })); b.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 9 })); };
+      const dblTap = async (id) => { tap(id); await sleep(150); tap(id); };
+      const holdKey = async (code, repeat) => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { code }));
+        for (let i = 0; i < 6; i++) { await waitFrames(1); if (repeat) window.dispatchEvent(new KeyboardEvent('keydown', { code, repeat: true })); }
+        await waitFrames(6);
+        window.dispatchEvent(new KeyboardEvent('keyup', { code }));
+        await waitFrames(2);
+      };
+      const local = () => sim.players.find(p => p.slot === net.localSlot);
+      for (const mode of ['solo', 'host']) {
+        const r = {};
+        const start = (veh) => { window.OUTPOST.selectVehicle(veh); window.OUTPOST.startGame(mode, 0, 0); net.role = mode; };
+        // touch double-tap BOOST on tank -> siege toggled once
+        start('tank'); await waitFrames(3); siegeCalls = 0;
+        await dblTap('tBoostBtn'); await waitFrames(30);
+        r.touchBoostTank = siegeCalls;
+        // second double-tap later should toggle once more (flag not stuck/blocked)
+        siegeCalls = 0; await sleep(500); await dblTap('tBoostBtn'); await waitFrames(30);
+        r.touchBoostTankAgain = siegeCalls;
+        // Q held ~ multi-frame incl. OS auto-repeat
+        start('tank'); await waitFrames(3); siegeCalls = 0;
+        await holdKey('KeyQ', false); r.keyQHold = siegeCalls;
+        start('tank'); await waitFrames(3); siegeCalls = 0;
+        await holdKey('KeyQ', true); r.keyQHoldRepeat = siegeCalls;
+        // touch double-tap BOMB on mech -> alpha once
+        start('mech'); await waitFrames(3); alphaCalls = 0;
+        await dblTap('tSpecialBtn'); await waitFrames(30);
+        r.touchBombMech = alphaCalls;
+        // F held
+        start('mech'); await waitFrames(3); alphaCalls = 0;
+        await holdKey('KeyF', true); r.keyFHoldRepeat = alphaCalls;
+        // dead/respawning: double-tap while dead must not fire later on respawn
+        start('tank'); await waitFrames(3); siegeCalls = 0;
+        const p = local(); p.alive = false; p.hp = 0; p.respawnTimer = 0.6;
+        await dblTap('tBoostBtn');
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyQ' }));
+        await waitFrames(4);
+        window.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyQ' }));
+        await waitFrames(90);
+        r.deadRespawned = p.alive; r.deadSiegeCalls = siegeCalls;
+        // after respawn a fresh double-tap still works once
+        siegeCalls = 0; await sleep(500); await dblTap('tBoostBtn'); await waitFrames(30);
+        r.afterRespawnTouch = siegeCalls;
+        out[mode] = r;
+      }
+      sim.toggleTankSiege = oSiege; sim.triggerMechAlphaStrike = oAlpha;
+      net.role = 'solo';
+      window.OUTPOST.selectVehicle('heli');
+      return out;
+    });
+    for (const mode of ['solo', 'host']) {
+      const r = soloHostEdge[mode];
+      assert(r.touchBoostTank === 1, mode + ' touch double-tap BOOST not single-shot: ' + JSON.stringify(soloHostEdge));
+      assert(r.touchBoostTankAgain === 1, mode + ' second touch double-tap BOOST not single-shot: ' + JSON.stringify(soloHostEdge));
+      assert(r.keyQHold === 1 && r.keyQHoldRepeat === 1, mode + ' Q hold not single-shot: ' + JSON.stringify(soloHostEdge));
+      assert(r.touchBombMech === 1, mode + ' touch double-tap BOMB not single-shot: ' + JSON.stringify(soloHostEdge));
+      assert(r.keyFHoldRepeat === 1, mode + ' F hold not single-shot: ' + JSON.stringify(soloHostEdge));
+      assert(r.deadRespawned && r.deadSiegeCalls === 0, mode + ' edge while dead leaked to respawn: ' + JSON.stringify(soloHostEdge));
+      assert(r.afterRespawnTouch === 1, mode + ' double-tap after respawn broken: ' + JSON.stringify(soloHostEdge));
+    }
+    pass('Solo + Co-op Host Edge Flags (touch double-tap / Q / F hold / dead) Trigger Once', JSON.stringify(soloHostEdge));
+
     // 18. CN-36 P2: Boss x2.5 only after all subsystems broken; subsystems targetable during post-volley vent
     const ventRes = await page.evaluate(() => {
       window.OUTPOST.startGame('solo', 2, 0);

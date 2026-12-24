@@ -1,7 +1,7 @@
 'use strict';
 
 (function () {
-  const UI_SCALES = { normal: 0.88, large: 1.12, xl: 1.32 };
+  const UI_SCALES = { normal: 1.0, large: 1.25, xl: 1.5 };
   const SCALE_ORDER = ['normal', 'large', 'xl'];
   let currentScale = localStorage.getItem('outpostx_ui_scale') || 'large';
   if (!UI_SCALES[currentScale]) currentScale = 'large';
@@ -58,9 +58,12 @@
       btn.className = 'mission-card' + (selectedMission === m.id ? ' selected' : '');
       btn.dataset.mission = String(m.id);
       btn.innerHTML =
-        '<div class="veh-head"><span style="color:' + m.accent + '">' + m.code + ': ' + m.name + '</span></div>' +
-        '<div style="font-size:calc(11px * var(--ui)); font-weight:800; color:#94a3b8; margin-top:2px;">' + m.subtitle + '</div>' +
-        '<div class="veh-desc">' + m.brief + '</div>';
+        '<div class="mission-strip" style="background:' + m.accent + '"></div>' +
+        '<div class="m-body">' +
+          '<div class="veh-head"><span style="color:' + m.accent + '">' + m.code + ': ' + m.name + '</span></div>' +
+          '<div style="font-size:clamp(11px, calc(10.5px * var(--ui)), 14px); font-weight:800; color:#94a3b8; margin-top:2px;">' + m.subtitle + '</div>' +
+          '<div class="veh-desc">' + m.brief + '</div>' +
+        '</div>';
       btn.addEventListener('click', () => {
         selectedMission = m.id;
         renderMissionCards();
@@ -83,14 +86,20 @@
       btn.className = 'veh-card' + (selectedVehicle === id ? ' selected' : '');
       btn.dataset.vehicle = id;
       btn.innerHTML =
-        '<div class="veh-head"><span style="color:' + v.color + '">' + v.name + '</span><span class="veh-badge">' + v.badge + '</span></div>' +
-        '<div style="font-size:calc(11px * var(--ui)); font-weight:800; color:#94a3b8; margin-top:2px;">' + v.role + ' • HP ' + v.maxHp + '</div>' +
+        '<div class="veh-preview-row">' +
+          '<canvas class="veh-preview" width="116" height="88"></canvas>' +
+          '<div style="flex:1;min-width:0;">' +
+            '<div class="veh-head"><span style="color:' + v.color + '">' + v.name + '</span><span class="veh-badge">' + v.badge + '</span></div>' +
+            '<div style="font-size:clamp(11px, calc(10.5px * var(--ui)), 14px); font-weight:800; color:#94a3b8; margin-top:2px;">' + v.role + ' • HP ' + v.maxHp + '</div>' +
+          '</div>' +
+        '</div>' +
         '<div class="veh-desc">' + v.desc + '</div>';
       btn.addEventListener('click', () => {
         selectedVehicle = id;
         renderVehicleCards();
       });
       grid.appendChild(btn);
+      renderer.drawVehiclePreview(btn.querySelector('canvas.veh-preview'), id);
     }
   }
   function renderVehicleCards() {
@@ -149,8 +158,10 @@
   }
 
   function updateTouchVisibility() {
-    const hasTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || window.innerWidth <= 820;
-    const show = screen === 'playing' && (touchForced === null ? hasTouch : touchForced);
+    const hasTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth <= 820;
+    const useTouch = touchForced === null ? hasTouch : touchForced;
+    document.body.classList.toggle('is-touch', !!useTouch);
+    const show = screen === 'playing' && !!useTouch;
     touchLayer.classList.toggle('active', show);
   }
 
@@ -161,6 +172,7 @@
     coopOverlay.classList.toggle('active', s === 'coop');
     pauseOverlay.classList.toggle('active', s === 'paused');
     hudEl.classList.toggle('active', s === 'playing' || s === 'paused');
+    document.body.classList.toggle('in-game', s === 'playing' || s === 'paused');
     sim.paused = (s !== 'playing');
     updateTouchVisibility();
   }
@@ -349,15 +361,15 @@
   });
 
   // Dual Virtual Joysticks
-  const touchState = { mx: 0, my: 0, ax: 0, ay: 0, firing: false, special: false, boost: false, swap: false };
+  const touchState = { mx: 0, my: 0, ax: 0, ay: 0, firing: false, special: false, boost: false, swap: false, doubleBoost: false, doubleSpecial: false };
 
   function bindStick(zoneId, knobId, onVec) {
     const zone = document.getElementById(zoneId);
     const knob = document.getElementById(knobId);
     let pid = null;
-    const maxR = 44;
     function update(clientX, clientY) {
       const r = zone.getBoundingClientRect();
+      const maxR = Math.max(36, r.width * 0.34);
       const cx = r.left + r.width * 0.5, cy = r.top + r.height * 0.5;
       let dx = clientX - cx, dy = clientY - cy;
       const d = Math.hypot(dx, dy);
@@ -365,9 +377,9 @@
       knob.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
       onVec(dx / maxR, dy / maxR, true);
     }
-    zone.addEventListener('pointerdown', (e) => { SFX.unlock(); pid = e.pointerId; zone.setPointerCapture(pid); update(e.clientX, e.clientY); });
+    zone.addEventListener('pointerdown', (e) => { SFX.unlock(); pid = e.pointerId; zone.setPointerCapture(pid); zone.classList.add('engaged'); update(e.clientX, e.clientY); });
     zone.addEventListener('pointermove', (e) => { if (e.pointerId === pid) update(e.clientX, e.clientY); });
-    const end = (e) => { if (e.pointerId !== pid) return; pid = null; knob.style.transform = 'translate(0,0)'; onVec(0, 0, false); };
+    const end = (e) => { if (e.pointerId !== pid) return; pid = null; zone.classList.remove('engaged'); knob.style.transform = 'translate(0,0)'; onVec(0, 0, false); };
     zone.addEventListener('pointerup', end);
     zone.addEventListener('pointercancel', end);
   }
@@ -375,15 +387,28 @@
   bindStick('moveStick', 'moveKnob', (x, y) => { touchState.mx = x; touchState.my = y; });
   bindStick('aimStick', 'aimKnob', (x, y, active) => { touchState.ax = x; touchState.ay = y; touchState.firing = active && Math.hypot(x, y) > 0.22; });
 
-  function bindTouchBtn(id, field) {
+  function bindTouchBtn(id, field, doubleField) {
     const el = document.getElementById(id);
-    el.addEventListener('pointerdown', (e) => { e.preventDefault(); SFX.unlock(); touchState[field] = true; });
+    let lastTap = 0;
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      SFX.unlock();
+      if (navigator.vibrate) { try { navigator.vibrate(15); } catch (_) {} }
+      const now = performance.now();
+      if (doubleField && (now - lastTap) < 340) {
+        touchState[doubleField] = true;
+        lastTap = 0;
+      } else {
+        lastTap = now;
+      }
+      touchState[field] = true;
+    });
     el.addEventListener('pointerup', () => { touchState[field] = false; });
     el.addEventListener('pointercancel', () => { touchState[field] = false; });
   }
-  bindTouchBtn('tSpecialBtn', 'special');
-  bindTouchBtn('tBoostBtn', 'boost');
-  bindTouchBtn('tSwapBtn', 'swap');
+  bindTouchBtn('tSpecialBtn', 'special', 'doubleSpecial');
+  bindTouchBtn('tBoostBtn', 'boost', 'doubleBoost');
+  bindTouchBtn('tSwapBtn', 'swap', null);
 
   function gatherLocalInput() {
     let mx = 0, my = 0;
@@ -405,10 +430,13 @@
       special: keys.has('Space') || mouse.rdown || touchState.special,
       boost: keys.has('ShiftLeft') || keys.has('ShiftRight') || touchState.boost,
       swap: keys.has('KeyE') || touchState.swap,
-      doubleBoost: keys.has('KeyQ'),
-      doubleSpecial: keys.has('KeyF'),
+      doubleBoost: keys.has('KeyQ') || touchState.doubleBoost,
+      doubleSpecial: keys.has('KeyF') || touchState.doubleSpecial,
     };
   }
+
+  const SLOT_SHAPES = ['●', '◆', '▲', '■'];
+  let bossTrailPct = 100;
 
   function updateHud() {
     const p = sim.players.find(pl => pl.slot === net.localSlot) || sim.players[0];
@@ -417,10 +445,41 @@
     document.getElementById('hudVehName').textContent = v.name;
     document.getElementById('hudVehName').style.color = v.color;
     document.getElementById('hudWpnLv').textContent = 'LV ' + p.weaponLv;
+    const hpPct = clamp((p.hp / p.maxHp) * 100, 0, 100);
     document.getElementById('hpText').textContent = Math.ceil(p.hp) + ' / ' + p.maxHp;
-    document.getElementById('hpFill').style.width = clamp((p.hp / p.maxHp) * 100, 0, 100) + '%';
-    document.getElementById('shdText').textContent = Math.ceil(p.shield);
-    document.getElementById('shdFill').style.width = clamp((p.shield / p.maxShield) * 100, 0, 100) + '%';
+    const hpFill = document.getElementById('hpFill');
+    hpFill.style.width = hpPct + '%';
+    hpFill.classList.toggle('warn', hpPct < 50 && hpPct >= 25);
+    hpFill.classList.toggle('crit', hpPct < 25);
+    document.getElementById('shdText').textContent = Math.ceil(p.shield) + ' / ' + p.maxShield;
+    document.getElementById('shdFill').style.width = clamp((p.shield / Math.max(1, p.maxShield)) * 100, 0, 100) + '%';
+
+    // Co-op Ally Status Cards
+    const allyPanel = document.getElementById('allyPanel');
+    const allies = sim.players.filter(pl => pl.slot !== p.slot);
+    if (allies.length > 0) {
+      allyPanel.classList.add('active');
+      allyPanel.innerHTML = allies.map(al => {
+        const av = VEHICLES[al.vehicle] || VEHICLES.tank;
+        const col = PLAYER_COLORS[al.slot] || '#38bdf8';
+        const mark = SLOT_SHAPES[al.slot] || '●';
+        const ahp = clamp((al.hp / Math.max(1, al.maxHp)) * 100, 0, 100);
+        const ashd = clamp((al.shield / Math.max(1, al.maxShield)) * 100, 0, 100);
+        const status = !al.alive ? ('DOWN ' + Math.ceil(al.respawnTimer || 0) + 's') : av.name.split(' ')[1] || av.name;
+        return '<div class="ally-card' + (!al.alive ? ' down' : '') + '">' +
+          '<span class="ally-mark" style="color:' + col + '">' + mark + '</span>' +
+          '<div class="ally-info">' +
+            '<div class="ally-head"><span style="color:' + col + '">P' + (al.slot + 1) + '</span><span>' + status + '</span></div>' +
+            '<div class="ally-bars">' +
+              '<div class="ally-bar"><i style="width:' + ahp + '%;background:#4ade80"></i></div>' +
+              '<div class="ally-bar"><i style="width:' + ashd + '%;background:#38bdf8"></i></div>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+    } else {
+      allyPanel.classList.remove('active');
+    }
 
     const chips = [];
     for (const k of Object.keys(p.mods)) {
@@ -446,11 +505,17 @@
     if (boss) {
       bossWrap.classList.add('active');
       document.getElementById('bossNameLbl').textContent = sim.mission.bossName;
-      const pct = Math.ceil((boss.hp / boss.maxHp) * 100);
-      document.getElementById('bossHpText').textContent = pct + '%';
-      document.getElementById('bossFill').style.width = pct + '%';
+      const pct = clamp((boss.hp / boss.maxHp) * 100, 0, 100);
+      if (pct > bossTrailPct) bossTrailPct = pct;
+      else bossTrailPct += (pct - bossTrailPct) * 0.08;
+      document.getElementById('bossHpText').textContent = Math.ceil(pct) + '%';
+      document.getElementById('bossFill').style.width = pct.toFixed(1) + '%';
+      document.getElementById('bossTrail').style.width = bossTrailPct.toFixed(1) + '%';
+      bossWrap.classList.toggle('low-hp', pct < 15);
     } else {
       bossWrap.classList.remove('active');
+      bossWrap.classList.remove('low-hp');
+      bossTrailPct = 100;
     }
 
     const specPill = document.getElementById('specPill');
@@ -462,10 +527,28 @@
     boostPill.classList.toggle('boost-ready', p.boostCd <= 0);
     boostPill.textContent = 'SHIFT: ' + v.boostName + (p.boostCd > 0 ? ' (' + Math.ceil(p.boostCd) + 's)' : ' [READY]');
 
+    // Update Touch Action Buttons: real ability names + radial cooldown rings
+    const tSpec = document.getElementById('tSpecialBtn');
+    const specCdPct = specReady ? 100 : clamp((1 - p.specialCd / Math.max(0.1, v.specialCd)) * 100, 0, 100);
+    tSpec.style.setProperty('--cd-pct', specCdPct.toFixed(0) + '%');
+    tSpec.classList.toggle('ready', specReady);
+    const specShort = v.specialName.replace(' ', '\n');
+    tSpec.firstElementChild.textContent = specReady
+      ? (specShort + (p.specialCharges > 0 ? ' ×' + p.specialCharges : ''))
+      : (Math.ceil(p.specialCd) + 's');
+
+    const tBoost = document.getElementById('tBoostBtn');
+    const boostReady = p.boostCd <= 0;
+    const boostCdPct = boostReady ? 100 : clamp((1 - p.boostCd / Math.max(0.1, v.boostCd)) * 100, 0, 100);
+    tBoost.style.setProperty('--cd-pct', boostCdPct.toFixed(0) + '%');
+    tBoost.classList.toggle('ready', boostReady);
+    const boostShort = p.vehicle === 'tank' ? (p.siegeMode === 2 ? 'UNSIEGE' : 'BOOST / 2×SIEGE') : v.boostName;
+    tBoost.firstElementChild.textContent = boostReady ? boostShort : (Math.ceil(p.boostCd) + 's');
+
     const pad = sim.pads.find(pd => pd.id === p.onPadId);
     const onSwapPad = !!pad && !pad.isExtract;
     document.getElementById('swapPill').style.display = onSwapPad ? 'inline-block' : 'none';
-    document.getElementById('tSwapBtn').style.display = onSwapPad ? 'block' : 'none';
+    document.getElementById('tSwapBtn').style.display = onSwapPad ? 'flex' : 'none';
   }
 
   function drainEvents() {
@@ -497,8 +580,8 @@
         net.sendGuestInput(localInp);
       } else {
         sim.inputs[net.localSlot] = localInp;
-        if (localInp.doubleBoost) keys.delete('KeyQ');
-        if (localInp.doubleSpecial) keys.delete('KeyF');
+        if (localInp.doubleBoost) { keys.delete('KeyQ'); touchState.doubleBoost = false; }
+        if (localInp.doubleSpecial) { keys.delete('KeyF'); touchState.doubleSpecial = false; }
         accum += dt;
         while (accum >= FIXED_DT) {
           sim.step(FIXED_DT);

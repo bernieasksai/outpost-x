@@ -463,6 +463,17 @@
     .btn-big { padding: 8px 16px; font-size: 14px; min-height: 42px; }
   }
 
+  /* ===== TABLET LANDSCAPE (e.g. iPad mini 1133x744) at UI: XL — keep SWAP/BOOST/BOMB clear of top-right HUD =====
+     The vertical action stack above the aim stick grows up into PAUSE/MUTE/minimap at XL. Lay the three
+     buttons out in a row to the LEFT of the aim stick along the bottom instead (same idea as Pixel landscape). */
+  @media (orientation: landscape) and (min-height: 501px) and (max-height: 860px) {
+    html[data-ui="xl"] body .touch-actions {
+      right: calc(clamp(128px, calc(120px * var(--ui)), 170px) + 28px + env(safe-area-inset-right));
+      bottom: calc(16px + env(safe-area-inset-bottom));
+      flex-direction: row; align-items: flex-end; gap: 12px;
+    }
+  }
+
   /* ===== NARROW / PORTRAIT SCREENS (e.g. Pixel Portrait 412x915) ===== */
   @media (max-width: 760px) and (min-height: 501px) {
     .mission-grid { grid-template-columns: 1fr; }

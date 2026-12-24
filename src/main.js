@@ -40,6 +40,7 @@
     if (!UI_SCALES[name]) return;
     currentScale = name;
     document.documentElement.style.setProperty('--ui', String(UI_SCALES[name]));
+    document.documentElement.setAttribute('data-ui', name);
     localStorage.setItem('outpostx_ui_scale', name);
     document.querySelectorAll('[data-scale]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.scale === name);

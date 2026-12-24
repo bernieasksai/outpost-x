@@ -239,6 +239,55 @@ class OutpostRenderer {
     };
   }
 
+  // Bottom edge (CSS px) of the top HUD band: left status panel, center panel incl. boss bar, right minimap/buttons.
+  _topHudSafeBottom() {
+    const now = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+    if (this._hudSafeCache && now - this._hudSafeCache.t < 250 && this._hudSafeCache.h === this.viewH && this._hudSafeCache.w === this.viewW) {
+      return this._hudSafeCache.v;
+    }
+    let b = 0;
+    const hud = document.getElementById('hud');
+    if (hud && hud.classList.contains('active')) {
+      for (const sel of ['.hud-left-col', '.hud-center', '.hud-right']) {
+        const el = hud.querySelector(sel);
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height > 0 && r.bottom < this.viewH * 0.6) b = Math.max(b, r.bottom);
+      }
+    }
+    this._hudSafeCache = { t: now, v: b, h: this.viewH, w: this.viewW };
+    return b;
+  }
+
+  _shortBossFrame(boss, focus, H, z) {
+    const safeTop = this._topHudSafeBottom() + 10;
+    const bossHalf = (boss.radius || 60) * 1.25;
+    const playerHalf = 26;
+    const bottomLimit = H - this._bossBottomSafePx(H) - playerHalf; // max screen Y for player center
+    const sep = Math.max(0, focus.y - boss.y);
+    // Largest zoom at which the boss (below the HUD band) and the player (above bottom controls) both fit.
+    const fit = (bottomLimit - safeTop) / Math.max(1, sep + bossHalf + playerHalf);
+    let zoom = z;
+    if (fit < z) zoom = Math.max(0.3, fit);
+    const zz = Math.min(z, zoom);
+    const viewWorldH = H / zz;
+    // Camera top so the boss top edge lands at safeTop.
+    let top = boss.y - bossHalf - safeTop / zz;
+    // ...but never let the player drop below the bottom limit.
+    const topForPlayer = focus.y + playerHalf - (H - this._bossBottomSafePx(H)) / zz;
+    if (top > topForPlayer) top = topForPlayer;
+    // Never scroll past the bottom edge; allow a limited dark margin above the top edge.
+    top = Math.min(top, WORLD_H - viewWorldH);
+    top = Math.max(top, -Math.min(300, viewWorldH * 0.35));
+    return { ty: top + viewWorldH * 0.5, zoom };
+  }
+
+  // Bottom reserve (CSS px) during boss fights on short screens: touch action row / sticks.
+  _bossBottomSafePx(H) {
+    if (H <= 500) return 96; // Pixel landscape: action buttons sit in a row along the bottom
+    return document.body.classList.contains('is-touch') ? 60 : 40;
+  }
+
   worldToScreen(wx, wy) {
     const z = this.camZoom || 1;
     const effW = this.viewW / z;
@@ -478,13 +527,16 @@ class OutpostRenderer {
 
     // Smart camera zoom: keep >= ~780 world px vertical visibility on short landscape screens (e.g. Pixel 915x412)
     let targetZoom = H < 740 ? clamp(H / 780, 0.50, 1.0) : 1.0;
+    const shortBoss = !!(boss && focus && H <= 560);
     if (boss && focus) {
       const spanY = Math.abs(focus.y - boss.y) + 260;
       if (spanY > H / targetZoom) {
         targetZoom = clamp(H / spanY, 0.45, targetZoom);
       }
     }
-    this.camZoom += (targetZoom - this.camZoom) * 0.15;
+    if (shortBoss && this._shortBossZoomTarget) targetZoom = Math.min(targetZoom, this._shortBossZoomTarget);
+    this._shortBossZoomTarget = 0;
+    this.camZoom += (targetZoom - this.camZoom) * (shortBoss ? 0.3 : 0.15);
     const z = this.camZoom;
     const effW = W / z;
     const effH = H / z;
@@ -499,6 +551,15 @@ class OutpostRenderer {
         ty = clamp(midY, halfH, WORLD_H - halfH);
         const minBossY = boss.y - 90;
         if (ty - halfH > minBossY) ty = clamp(minBossY + halfH, halfH, WORLD_H - halfH);
+        if (shortBoss) {
+          // Short screens (Pixel landscape 915x412): keep the whole boss below the top HUD band
+          // (left/center panels + boss HP bar, measured live so it follows UI size), and keep the
+          // player above the bottom touch row. Near the top map edge the camera may scroll slightly
+          // past the edge (dark margin) so the boss can sit lower on screen.
+          const f = this._shortBossFrame(boss, focus, H, z);
+          ty = f.ty;
+          this._shortBossZoomTarget = f.zoom;
+        }
       }
       this.camX += (tx - this.camX) * 0.22;
       this.camY += (ty - this.camY) * 0.22;
@@ -517,7 +578,9 @@ class OutpostRenderer {
 
     this._drawTerrain(ctx, sim, ox, oy, effW, effH, boss);
     this._drawScars(ctx, sim, ox, oy, effW, effH);
-    this._drawDecals(ctx, sim, ox, oy, effW, effH);
+    // Legacy per-decal pass is redundant: every sim.decals entry is mirrored into the persistent
+    // chunked scar layer via addDecal -> emitScar. Only run it if the scar layer is unavailable.
+    if (!this.scarChunks) this._drawDecals(ctx, sim, ox, oy, effW, effH);
     this._drawRubbleEmbers(ctx, sim, ox, oy, effW, effH);
     this._drawPads(ctx, sim);
     this._drawMines(ctx, sim, ox, oy, effW, effH);
@@ -1843,9 +1906,27 @@ class OutpostRenderer {
   }
 
   // ===== DISTINCT ENEMY & BOSS SILHOUETTES =====
+  // Bosses: no full-hull pure-white flash (strobes under rapid fire). Instead a short warm rim pulse,
+  // rate-limited per boss so sustained hits read as a glow, not a strobe.
+  _bossHitPulse(e, time) {
+    if (!this._bossFlashState) this._bossFlashState = new WeakMap();
+    let st = this._bossFlashState.get(e);
+    if (!st) { st = { prev: 0, start: -10, last: -10 }; this._bossFlashState.set(e, st); }
+    const hf = e.hitFlash || 0;
+    if (hf > st.prev + 0.001 && time - st.last >= 0.22) { st.start = time; st.last = time; }
+    st.prev = hf;
+    const age = time - st.start;
+    return age >= 0 && age < 0.14 ? 1 - age / 0.14 : 0;
+  }
+
   _drawEnemy(ctx, e, time) {
     const t = ENEMY_TYPES[e.type] || ENEMY_TYPES.jeep;
-    const hit = e.hitFlash > 0;
+    let hit = e.hitFlash > 0;
+    let bossPulse = 0;
+    if (e.isBoss) {
+      bossPulse = this._bossHitPulse(e, time);
+      hit = false; // keep crimson-steel hull + yellow trim readable while taking fire
+    }
     ctx.save();
     ctx.translate(e.x, e.y);
 
@@ -2098,6 +2179,16 @@ class OutpostRenderer {
       ctx.fillRect(0, -2.5, 20, 5);
       ctx.rotate(-e.turretAngle);
       this._drawHpBar(ctx, 0, -24, 34, e.hp / e.maxHp, '#ef4444');
+    }
+
+    if (e.isBoss && bossPulse > 0) {
+      // Soft warm hit rim (never fills the hull)
+      ctx.save();
+      ctx.globalAlpha = 0.55 * bossPulse;
+      ctx.strokeStyle = '#fed7aa';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(0, 0, e.radius + 5, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
     }
 
     if (e.stunTimer > 0) {

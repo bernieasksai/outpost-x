@@ -563,6 +563,145 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
     assert(!ipadOv, 'iPad mini overflowed');
     pass('iPad mini (768x1024)', '0 overflow');
 
+    // 16. CN-36 P1: Co-op guest receives Mission Clear on every tick phase (tick % 3 == 0, 1, 2) via the real host loop
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const clearRes = await page.evaluate(async () => {
+      const sim = window.OUTPOST.sim;
+      const net = window.OUTPOST.net;
+      const out = [];
+      const waitFrames = (n) => new Promise(res => { let k = 0; const f = () => (++k >= n ? res() : requestAnimationFrame(f)); requestAnimationFrame(f); });
+      const origBroadcast = net.broadcastSnapshot;
+      for (const phase of [0, 1, 2]) {
+        window.OUTPOST.startGame('host', 0, 0);
+        net.role = 'host';
+        const sent = [];
+        net.broadcastSnapshot = (snap) => { sent.push(JSON.parse(JSON.stringify(snap))); };
+        const guest = new OutpostSim(0);
+        guest.reset(0, 'tank', [{ slot: 0, vehicle: 'tank', name: 'P1' }, { slot: 1, vehicle: 'heli', name: 'P2' }]);
+        await waitFrames(10);
+        sim.extractActive = true;
+        const ext = sim.pads.find(pd => pd.isExtract);
+        let clearTick = -1;
+        const origStep = sim.step;
+        sim.step = function (dt) {
+          if (clearTick < 0 && !this.missionCleared && (this.tick + 1) % 3 === phase) {
+            const p0 = this.players[0];
+            p0.x = ext.x; p0.y = ext.y;
+          }
+          const r = origStep.call(this, dt);
+          if (this.missionCleared && clearTick < 0) clearTick = this.tick;
+          return r;
+        };
+        for (let k = 0; k < 120 && clearTick < 0; k++) await waitFrames(1);
+        await waitFrames(20);
+        sim.step = origStep;
+        guest.events = [];
+        for (const snap of sent) guest.applySnapshot(snap);
+        const guestClearEv = guest.events.some(ev => ev.type === 'mission_clear');
+        const clearOverlay = document.getElementById('clearOverlay').classList.contains('active');
+        // Same-tick final snapshot carrying clear must not be dropped as a duplicate.
+        const g2 = new OutpostSim(0);
+        g2.reset(0, 'tank', [{ slot: 0, vehicle: 'tank', name: 'P1' }]);
+        const preClear = sent.filter(sn => !((sn.fl || 0) & 8)).pop();
+        const postClear = sent.find(sn => ((sn.fl || 0) & 8));
+        let sameTickOk = null;
+        if (preClear && postClear) {
+          const a = JSON.parse(JSON.stringify(postClear)); a.t = preClear.t;
+          g2.applySnapshot(preClear);
+          g2.events = [];
+          const applied = g2.applySnapshot(a);
+          sameTickOk = applied && g2.missionCleared && g2.events.some(ev => ev.type === 'mission_clear');
+          const stale = JSON.parse(JSON.stringify(preClear)); stale.t = preClear.t - 1; // stay > 5 so the rid mismatch isn't read as a new session
+          sameTickOk = sameTickOk && g2.applySnapshot(stale) === false;
+        }
+        out.push({ phase, clearTick, clearMod: clearTick < 0 ? -1 : clearTick % 3, sentClear: sent.some(sn => ((sn.fl || 0) & 8)), guestCleared: guest.missionCleared, guestClearEv, clearOverlay, sameTickOk });
+        net.broadcastSnapshot = origBroadcast;
+        net.role = 'solo';
+      }
+      return out;
+    });
+    assert(clearRes.every(r => r.clearTick > 0 && r.clearMod === r.phase && r.sentClear && r.guestCleared && r.guestClearEv && r.sameTickOk !== false), 'Guest mission clear per tick phase failed: ' + JSON.stringify(clearRes));
+    assert(clearRes.some(r => r.sameTickOk === true), 'Same-tick clear snapshot case not exercised: ' + JSON.stringify(clearRes));
+    pass('Co-op Guest Mission Clear on tick % 3 == 0/1/2 (+ same-tick clear accepted)', JSON.stringify(clearRes.map(r => 'p' + r.phase + ':t' + r.clearTick + (r.guestClearEv ? ':ok' : ':MISS'))));
+
+    // 17. CN-36 P1: Co-op guest double-tap / Q / F edge flags are sent once and cleared (no repeat spam)
+    const edgeRes = await page.evaluate(async () => {
+      const net = window.OUTPOST.net;
+      const waitFrames = (n) => new Promise(res => { let k = 0; const f = () => (++k >= n ? res() : requestAnimationFrame(f)); requestAnimationFrame(f); });
+      const out = {};
+      const mkGuest = (veh) => {
+        window.OUTPOST.selectVehicle(veh);
+        window.OUTPOST.startGame('guest', 0, 0);
+        net.role = 'guest';
+        const sent = [];
+        net.guestDc = { readyState: 'open', send(s) { const m = JSON.parse(s); if (m.t === 'inp') sent.push(m.d); } };
+        return sent;
+      };
+      for (const [code, field, veh] of [['KeyQ', 'doubleBoost', 'tank'], ['KeyF', 'doubleSpecial', 'mech']]) {
+        const sent = mkGuest(veh);
+        await waitFrames(3);
+        sent.length = 0;
+        window.dispatchEvent(new KeyboardEvent('keydown', { code }));
+        await waitFrames(12);
+        window.dispatchEvent(new KeyboardEvent('keyup', { code }));
+        out[code] = { packets: sent.length, withFlag: sent.filter(d => d[field]).length };
+        net.guestDc = null;
+      }
+      {
+        const sent = mkGuest('tank');
+        await waitFrames(3);
+        sent.length = 0;
+        const btn = document.getElementById('tBoostBtn');
+        const tap = () => { btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 7 })); btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 7 })); };
+        tap();
+        await new Promise(r => setTimeout(r, 380));
+        tap();
+        await waitFrames(12);
+        out.touchBoost = { packets: sent.length, withFlag: sent.filter(d => d.doubleBoost).length };
+        net.guestDc = null;
+      }
+      {
+        const host = new OutpostSim(0);
+        host.reset(0, 'tank', [{ slot: 0, vehicle: 'heli', name: 'P1' }, { slot: 1, vehicle: 'tank', name: 'P2' }]);
+        const t = host.players[1];
+        host.inputs[1] = { mx: 0, my: 0, aimX: t.x, aimY: t.y - 100, fire: false, special: false, boost: false, swap: false, doubleBoost: true, doubleSpecial: false };
+        let changes = 0; let prev = t.siegeMode;
+        for (let i = 0; i < 30; i++) { host.step(1 / 60); if (t.siegeMode !== prev) changes++; prev = t.siegeMode; }
+        out.hostStored = { changes, flagLeft: !!host.inputs[1].doubleBoost };
+      }
+      net.role = 'solo';
+      window.OUTPOST.selectVehicle('heli');
+      return out;
+    });
+    assert(edgeRes.KeyQ.packets > 3 && edgeRes.KeyQ.withFlag === 1, 'Guest Q flag repeated: ' + JSON.stringify(edgeRes));
+    assert(edgeRes.KeyF.packets > 3 && edgeRes.KeyF.withFlag === 1, 'Guest F flag repeated: ' + JSON.stringify(edgeRes));
+    assert(edgeRes.touchBoost.withFlag === 1, 'Guest touch double-tap flag repeated/missed: ' + JSON.stringify(edgeRes));
+    assert(edgeRes.hostStored.changes === 1 && !edgeRes.hostStored.flagLeft, 'Stored guest flag re-triggered on host: ' + JSON.stringify(edgeRes));
+    pass('Co-op Guest Edge Flags (Q / F / touch double-tap) Sent Once & Cleared', JSON.stringify(edgeRes));
+
+    // 18. CN-36 P2: Boss x2.5 only after all subsystems broken; subsystems targetable during post-volley vent
+    const ventRes = await page.evaluate(() => {
+      window.OUTPOST.startGame('solo', 2, 0);
+      const sim = window.OUTPOST.sim;
+      const boss = sim.spawnStageBoss();
+      boss.ventOpen = true; boss.ventTimer = 2.5;
+      let hp0 = boss.hp;
+      sim.damageEnemy(boss, 100, 0);
+      const hullDuringVentAlive = Math.round(hp0 - boss.hp);
+      const sb = boss.subsystems.find(s => !s.destroyed);
+      const sbHp0 = sb.hp;
+      sim.damageEnemy(boss, 20, 0, { subId: sb.id });
+      const subDmgDuringVent = sbHp0 - sb.hp;
+      for (const s of boss.subsystems) if (!s.destroyed) sim.damageEnemy(boss, s.maxHp + 50, 0, { subId: s.id });
+      const allDown = boss.subsystems.every(s => s.destroyed);
+      hp0 = boss.hp;
+      sim.damageEnemy(boss, 100, 0);
+      const hullAfterAllDown = Math.round(hp0 - boss.hp);
+      return { hullDuringVentAlive, subDmgDuringVent, allDown, hullAfterAllDown };
+    });
+    assert(ventRes.hullDuringVentAlive === 100 && ventRes.subDmgDuringVent === 20 && ventRes.allDown && ventRes.hullAfterAllDown === 250, 'Boss vent multiplier gating failed: ' + JSON.stringify(ventRes));
+    pass('Boss x2.5 Vent Only After Subsystems Broken', JSON.stringify(ventRes));
+
     assert(errors.length === 0, 'Console/Page errors: ' + errors.join('; '));
     pass('Zero Console & Page Errors', 'clean run');
 

@@ -794,7 +794,9 @@ class OutpostSim {
     // Boss Subsystems & x2.5 Reactor Vent
     if (e.isBoss && e.subsystems && e.subsystems.length) {
       const aliveSubs = e.subsystems.filter(sb => !sb.destroyed);
-      if (aliveSubs.length > 0 && !e.ventOpen) {
+      // Subsystems stay targetable during the brief post-volley vent; the x2.5 multiplier
+      // only applies once every subsystem is destroyed.
+      if (aliveSubs.length > 0) {
         // Check if hit lands on/near a subsystem (or target subsystem directly via opts.subId)
         let hitSub = null;
         if (opts.subId) {
@@ -831,7 +833,7 @@ class OutpostSim {
           // Hull takes 60% bleed-through when hitting a subsystem
           finalDmg *= 0.6;
         }
-      } else if (e.ventOpen) {
+      } else if (aliveSubs.length === 0) {
         finalDmg *= REACTOR_VENT_MULT;
       }
     }
@@ -1402,6 +1404,7 @@ class OutpostSim {
           p.insideBuildingId = null;
           this.addPopup(p.x, p.y - 30, p.name + ' DEPLOYED!', p.color, 1.25);
         }
+        if (inp.doubleBoost || inp.doubleSpecial) { inp.doubleBoost = false; inp.doubleSpecial = false; }
         continue;
       }
 
@@ -1738,6 +1741,9 @@ class OutpostSim {
         }
       }
       this._prevSwap[p.slot] = !!inp.swap;
+
+      // Consume one-shot edge flags so a stored co-op guest input can't re-trigger them every tick.
+      if (inp.doubleBoost || inp.doubleSpecial) { inp.doubleBoost = false; inp.doubleSpecial = false; }
 
       if (inp.fire && p.fireCd <= 0) {
         const siegeRateMult = (p.vehicle === 'tank' && p.siegeMode === 2) ? CLASS_ABILITIES.tank.resource.siegeRateMult : 1.0;
@@ -2237,8 +2243,12 @@ class OutpostSim {
     if (!snap) return false;
     const isNewSession = (snap.m != null && snap.m !== this.missionIdx) || (snap.rid != null && snap.rid !== this.resetId && snap.t <= 5);
     if (!isNewSession && snap.t <= this.lastSnapTick) {
-      // Drop out-of-order / stale snapshot
-      return false;
+      // Same-tick final snapshot that newly carries mission clear is not a duplicate.
+      const sameTickClear = snap.t === this.lastSnapTick && !!((snap.fl || 0) & 8) && !this.missionCleared;
+      if (!sameTickClear) {
+        // Drop out-of-order / stale snapshot
+        return false;
+      }
     }
 
     if (isNewSession) {

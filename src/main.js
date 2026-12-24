@@ -207,9 +207,12 @@
       }
       sim.reset(selectedMission, selectedVehicle, slots, keepScore);
       net.startHiddenTabTicker(() => {
-        if (screen === 'playing' && net.role === 'host') {
+        if (net.role !== 'host') return;
+        if (screen === 'playing') {
           sim.step(FIXED_DT);
-          if (sim.tick % 3 === 0) net.broadcastSnapshot(sim.getSnapshot());
+          hostBroadcastAfterStep();
+        } else if (screen === 'clear') {
+          hostResendClearSnapshot(FIXED_DT);
         }
       });
     } else if (mode === 'guest') {
@@ -395,7 +398,7 @@
       SFX.unlock();
       if (navigator.vibrate) { try { navigator.vibrate(15); } catch (_) {} }
       const now = performance.now();
-      if (doubleField && (now - lastTap) < 340) {
+      if (doubleField && (now - lastTap) < 420) {
         touchState[doubleField] = true;
         lastTap = 0;
       } else {
@@ -551,6 +554,34 @@
     document.getElementById('tSwapBtn').style.display = onSwapPad ? 'flex' : 'none';
   }
 
+  // Host snapshot broadcast. Mission clear freezes the sim (tick stops advancing), so the
+  // regular tick % 3 cadence may never fire again; force a send on the clear transition and
+  // keep re-sending the final cleared snapshot for a few seconds (unreliable DataChannel).
+  let wasMissionCleared = false;
+  let clearResendLeft = 0;
+  let clearResendAccum = 0;
+  function hostBroadcastAfterStep() {
+    if (net.role !== 'host') return;
+    if (sim.missionCleared && !wasMissionCleared) {
+      wasMissionCleared = true;
+      clearResendLeft = 30;
+      clearResendAccum = 0;
+      net.broadcastSnapshot(sim.getSnapshot());
+      return;
+    }
+    if (!sim.missionCleared) wasMissionCleared = false;
+    if (sim.tick % 3 === 0) net.broadcastSnapshot(sim.getSnapshot());
+  }
+  function hostResendClearSnapshot(dt) {
+    if (net.role !== 'host' || !sim.missionCleared || clearResendLeft <= 0) return;
+    clearResendAccum += dt;
+    if (clearResendAccum >= 0.1) {
+      clearResendAccum = 0;
+      clearResendLeft--;
+      net.broadcastSnapshot(sim.getSnapshot());
+    }
+  }
+
   function drainEvents() {
     while (sim.events.length) {
       const ev = sim.events.shift();
@@ -580,17 +611,21 @@
         net.sendGuestInput(localInp);
       } else {
         sim.inputs[net.localSlot] = localInp;
-        if (localInp.doubleBoost) { keys.delete('KeyQ'); touchState.doubleBoost = false; }
-        if (localInp.doubleSpecial) { keys.delete('KeyF'); touchState.doubleSpecial = false; }
         accum += dt;
         while (accum >= FIXED_DT) {
           sim.step(FIXED_DT);
           accum -= FIXED_DT;
-          if (net.role === 'host' && sim.tick % 3 === 0) net.broadcastSnapshot(sim.getSnapshot());
+          hostBroadcastAfterStep();
         }
       }
+      // Edge-triggered flags (double-tap / Q / F) are one-shot: clear them for guests too,
+      // right after the input packet was sent, so they are not re-sent every frame.
+      if (localInp.doubleBoost) { keys.delete('KeyQ'); touchState.doubleBoost = false; }
+      if (localInp.doubleSpecial) { keys.delete('KeyF'); touchState.doubleSpecial = false; }
       drainEvents();
       updateHud();
+    } else if (screen === 'clear') {
+      hostResendClearSnapshot(dt);
     }
 
     renderer.render(sim, net.localSlot);

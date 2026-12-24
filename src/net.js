@@ -303,18 +303,18 @@ class CoopNetManager {
       return { connected: false, reason: 'version_mismatch', detail: hostVerCheck };
     }
 
-    // Verify full state snapshot roundtrip between host sim & guest sim
-    const hostSim = new OutpostSim(4242);
-    hostSim.reset(4242, 'heli', [
+    // Verify full state snapshot roundtrip between host sim & guest sim (including missionIdx!)
+    const hostSim = new OutpostSim(1);
+    hostSim.reset(1, 'heli', [
       { slot: 0, vehicle: 'heli', name: 'P1' },
       { slot: 1, vehicle: 'tank', name: 'P2' },
     ]);
-    hostSim.inputs[1].mx = 1;
+    hostSim.inputs[1].my = -1;
     hostSim.inputs[1].fire = true;
     for (let i = 0; i < 30; i++) hostSim.step(FIXED_DT);
 
-    const guestSim = new OutpostSim(4242);
-    guestSim.reset(4242, 'heli', [{ slot: 0, vehicle: 'heli', name: 'P1' }]);
+    const guestSim = new OutpostSim(0);
+    guestSim.reset(0, 'heli', [{ slot: 0, vehicle: 'heli', name: 'P1' }]);
     const snap = JSON.parse(JSON.stringify(hostSim.getSnapshot()));
     guestSim.applySnapshot(snap);
 
@@ -323,8 +323,9 @@ class CoopNetManager {
     return {
       connected: true,
       slot: 1,
+      missionSynced: guestSim.missionIdx === 1,
       syncedPlayers: guestSim.players.length,
-      p2Moved: !!p2Guest && Math.round(p2Host.x) === Math.round(p2Guest.x) && p2Guest.x > 560,
+      p2Moved: !!p2Guest && Math.round(p2Host.y) === Math.round(p2Guest.y) && p2Guest.y < 5280,
       hostTick: hostSim.tick,
       guestTick: guestSim.tick,
     };

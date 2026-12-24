@@ -11,14 +11,23 @@ function makeRng(seed) {
   };
 }
 
-function generateBattlefield(seed = 1337) {
+function generateMissionMap(missionIdx = 0, seedOverride = null) {
+  const mission = MISSIONS[missionIdx] || MISSIONS[0];
+  const seed = seedOverride != null ? seedOverride : mission.seed;
   const rng = makeRng(seed);
+
   const structures = [];
   const pads = [];
   const landmarks = [];
   const roads = [];
+  const concreteZones = [];
   const waterZones = [];
+  const trees = [];
+  const searchlights = [];
+  const encounters = []; // { id, triggerY, triggered, enemies: [{type, x, y}] }
+
   let nextId = 1;
+  let nextTreeId = 1;
 
   function addStruct(s) {
     const obj = Object.assign({
@@ -27,53 +36,26 @@ function generateBattlefield(seed = 1337) {
       sub: 'barracks',
       tag: null,         // 'radar' | 'factory' | 'silo' | 'hq'
       x: 0, y: 0, w: 80, h: 80,
+      extH: 22,          // 2.5D south-facing facade height
       hp: 200, maxHp: 200,
       destroyed: false,
       roofAlpha: 1,
       breaches: [],      // { x, y, r }
-      interiorProps: [], // for drive-through buildings: { x, y, kind: 'crate'|'barrel', destroyed }
+      interiorProps: [], // { x, y, kind: 'crate'|'barrel', destroyed }
       dropTier: 1,
       label: '',
       blastR: 0,
       blastDmg: 0,
+      neonColor: mission.accent,
     }, s);
     obj.maxHp = obj.hp;
     structures.push(obj);
     return obj;
   }
 
-  // Major road network (horizontal & vertical highways + ring road)
-  roads.push({ x: 0, y: 1540, w: WORLD_W, h: 120, dir: 'h' });
-  roads.push({ x: 1540, y: 0, w: 120, h: WORLD_H, dir: 'v' });
-  // Perimeter tactical ring
-  roads.push({ x: 460, y: 500, w: 2280, h: 76, dir: 'h' });
-  roads.push({ x: 460, y: 2620, w: 2280, h: 76, dir: 'h' });
-  roads.push({ x: 460, y: 500, w: 76, h: 2196, dir: 'v' });
-  roads.push({ x: 2664, y: 500, w: 76, h: 2196, dir: 'v' });
-
-  // Scenic canal / river channel in the north-west & south-east with road bridges
-  waterZones.push({ x: 0, y: 1180, w: 1240, h: 96, bridgeX: 452, bridgeW: 92 });
-  waterZones.push({ x: 1960, y: 1940, w: 1240, h: 96, bridgeX: 2656, bridgeW: 92 });
-
-  // Landmarks
-  landmarks.push({ name: 'ALLIED BASE', x: 520, y: 2660, color: '#22c55e' });
-  landmarks.push({ name: 'COMMAND CITADEL', x: 1600, y: 1600, color: '#f97316' });
-  landmarks.push({ name: 'FUEL DEPOT', x: 780, y: 760, color: '#ef4444' });
-  landmarks.push({ name: 'RADAR ARRAY', x: 2420, y: 780, color: '#38bdf8' });
-  landmarks.push({ name: 'MOTOR POOL', x: 2400, y: 2380, color: '#facc15' });
-  landmarks.push({ name: 'SUPPLY DEPOT W', x: 840, y: 1740, color: '#a3e635' });
-  landmarks.push({ name: 'SUPPLY DEPOT E', x: 2320, y: 1400, color: '#a3e635' });
-
-  // Green Supply / Vehicle-Swap Pads
-  pads.push({ id: 1, x: 500, y: 2660, r: 64, name: 'BASE HANGAR PAD' });
-  pads.push({ id: 2, x: 1600, y: 2740, r: 58, name: 'SOUTH SUPPLY PAD' });
-  pads.push({ id: 3, x: 1600, y: 440, r: 58, name: 'NORTH SUPPLY PAD' });
-  pads.push({ id: 4, x: 320, y: 1600, r: 58, name: 'WEST FORWARD PAD' });
-
-  // Helper to add a drive-through warehouse/hangar with interior crates & barrels
   function addDriveThrough(x, y, w, h, label, sub = 'warehouse') {
     const props = [];
-    const cols = Math.max(2, Math.floor((w - 50) / 56));
+    const cols = Math.max(2, Math.floor((w - 50) / 58));
     for (let i = 0; i < cols; i++) {
       const px = x + 38 + i * ((w - 76) / Math.max(1, cols - 1));
       const py = y + 36 + (i % 2) * (h - 72);
@@ -88,15 +70,15 @@ function generateBattlefield(seed = 1337) {
       kind: 'drive_through',
       sub,
       x, y, w, h,
-      hp: 420,
+      extH: 26,
+      hp: 440,
       dropTier: 2,
       label: label || 'DRIVE-THRU HANGAR',
       interiorProps: props,
     });
   }
 
-  // Helper to add a wall segment row
-  function addWallRow(x, y, count, horizontal, segLen = 76, thick = 26, hp = 160) {
+  function addWallRow(x, y, count, horizontal, segLen = 78, thick = 28, hp = 165) {
     for (let i = 0; i < count; i++) {
       addStruct({
         kind: 'wall',
@@ -105,18 +87,19 @@ function generateBattlefield(seed = 1337) {
         y: horizontal ? y : y + i * (segLen + 2),
         w: horizontal ? segLen : thick,
         h: horizontal ? thick : segLen,
+        extH: 18,
         hp,
       });
     }
   }
 
-  // Helper to add crushables (sandbags, fences, crates, low brick walls)
   function addCrushable(x, y, w, h, sub) {
     addStruct({
       kind: 'crushable',
       sub,
       x, y, w, h,
-      hp: sub === 'brick' ? 45 : 28,
+      extH: 8,
+      hp: sub === 'brick' ? 45 : 26,
       dropTier: sub === 'crate' ? 1 : 0,
     });
   }
@@ -130,150 +113,326 @@ function generateBattlefield(seed = 1337) {
       x, y,
       w: isSilo ? 66 : 26,
       h: isSilo ? 66 : 26,
+      extH: isSilo ? 20 : 8,
       hp: isSilo ? 95 : 20,
-      blastR: isSilo ? 210 : 120,
-      blastDmg: isSilo ? 150 : 90,
+      blastR: isSilo ? 220 : 125,
+      blastDmg: isSilo ? 160 : 95,
       dropTier: isSilo ? 2 : 0,
       label: isSilo ? 'FUEL SILO' : '',
     });
   }
 
-  // ===== 1. NEAR-SPAWN PLAYGROUND (Allied Base East) =====
-  // Immediate crushable sandbags/fences and a Drive-Through Warehouse right near spawn!
-  addCrushable(680, 2560, 56, 22, 'sandbag');
-  addCrushable(744, 2560, 56, 22, 'sandbag');
-  addCrushable(680, 2720, 60, 16, 'fence');
-  addCrushable(748, 2720, 60, 16, 'fence');
-  addCrushable(820, 2600, 32, 32, 'crate');
-  addCrushable(820, 2642, 32, 32, 'crate');
-  addDriveThrough(900, 2400, 260, 160, 'FORWARD WAREHOUSE', 'warehouse');
-  addExplosive(1210, 2400, 'barrel');
-  addExplosive(1244, 2400, 'barrel');
-  addWallRow(1190, 2530, 3, true, 72, 24, 150);
-
-  // ===== 2. CENTRAL COMMAND CITADEL (1600, 1600) =====
-  // Perimeter reinforced concrete walls with four wide road gaps
-  addWallRow(1240, 1240, 3, true, 84, 28, 180);
-  addWallRow(1700, 1240, 3, true, 84, 28, 180);
-  addWallRow(1240, 1940, 3, true, 84, 28, 180);
-  addWallRow(1700, 1940, 3, true, 84, 28, 180);
-  addWallRow(1240, 1280, 3, false, 80, 28, 180);
-  addWallRow(1240, 1690, 3, false, 80, 28, 180);
-  addWallRow(1940, 1280, 3, false, 80, 28, 180);
-  addWallRow(1940, 1690, 3, false, 80, 28, 180);
-
-  // Citadel buildings
-  addStruct({ kind: 'solid', sub: 'hq', tag: 'hq', x: 1350, y: 1340, w: 150, h: 120, hp: 440, dropTier: 3, label: 'COMMAND HQ' });
-  addStruct({ kind: 'solid', sub: 'radar', tag: 'radar', x: 1710, y: 1340, w: 110, h: 110, hp: 280, dropTier: 2, label: 'CITADEL RADAR' });
-  addDriveThrough(1320, 1710, 210, 150, 'CITADEL GARAGE', 'garage');
-  addStruct({ kind: 'solid', sub: 'factory', tag: 'factory', x: 1700, y: 1710, w: 160, h: 130, hp: 380, dropTier: 3, label: 'ARMOR FACTORY' });
-  addExplosive(1525, 1380, 'barrel');
-  addExplosive(1558, 1380, 'barrel');
-  addExplosive(1660, 1760, 'barrel');
-
-  // ===== 3. FUEL DEPOT (North-West 780, 760) =====
-  addWallRow(580, 600, 5, true, 80, 24, 150);
-  addWallRow(580, 960, 5, true, 80, 24, 150);
-  // Chain-reaction fuel silos & barrels!
-  addExplosive(660, 680, 'silo', 'silo');
-  addExplosive(760, 680, 'silo', 'silo');
-  addExplosive(860, 680, 'silo', 'silo');
-  addExplosive(710, 780, 'barrel');
-  addExplosive(745, 780, 'barrel');
-  addExplosive(780, 780, 'barrel');
-  addExplosive(815, 780, 'barrel');
-  addExplosive(660, 840, 'silo', 'silo');
-  addExplosive(860, 840, 'silo', 'silo');
-  addDriveThrough(1040, 690, 240, 155, 'FUEL LOADING BAY', 'warehouse');
-  addCrushable(600, 760, 52, 22, 'sandbag');
-  addCrushable(950, 760, 52, 22, 'sandbag');
-
-  // ===== 4. RADAR ARRAY (North-East 2420, 780) =====
-  addStruct({ kind: 'solid', sub: 'radar', tag: 'radar', x: 2280, y: 660, w: 115, h: 115, hp: 280, dropTier: 2, label: 'NORTH RADAR' });
-  addStruct({ kind: 'solid', sub: 'radar', tag: 'radar', x: 2490, y: 810, w: 115, h: 115, hp: 280, dropTier: 2, label: 'EAST RADAR' });
-  addStruct({ kind: 'solid', sub: 'guard_tower', x: 2180, y: 830, w: 64, h: 64, hp: 190, dropTier: 1, label: 'GUARD TOWER' });
-  addStruct({ kind: 'solid', sub: 'barracks', x: 2270, y: 860, w: 140, h: 86, hp: 240, dropTier: 1, label: 'COMMS BARRACKS' });
-  addWallRow(2160, 610, 5, true, 82, 24, 160);
-  addCrushable(2430, 700, 32, 32, 'crate');
-  addCrushable(2430, 740, 32, 32, 'crate');
-  addExplosive(2420, 830, 'barrel');
-  addExplosive(2454, 830, 'barrel');
-
-  // ===== 5. ARMORED MOTOR POOL (South-East 2400, 2380) =====
-  addDriveThrough(2140, 2180, 270, 165, 'MOTOR HANGAR A', 'hangar');
-  addDriveThrough(2140, 2410, 270, 165, 'MOTOR HANGAR B', 'hangar');
-  addStruct({ kind: 'solid', sub: 'factory', tag: 'factory', x: 2470, y: 2220, w: 165, h: 140, hp: 400, dropTier: 3, label: 'TANK FACTORY' });
-  addStruct({ kind: 'solid', sub: 'barracks', x: 2470, y: 2420, w: 140, h: 96, hp: 250, dropTier: 2, label: 'CREW QUARTERS' });
-  addCrushable(2060, 2240, 20, 64, 'fence');
-  addCrushable(2060, 2320, 20, 64, 'fence');
-  addCrushable(2060, 2400, 20, 64, 'fence');
-  addExplosive(2430, 2350, 'barrel');
-  addExplosive(2430, 2384, 'barrel');
-
-  // ===== 6. SUPPLY WAREHOUSE DISTRICTS (West & East) =====
-  addDriveThrough(680, 1710, 260, 160, 'WEST SUPPLY BAY', 'warehouse');
-  addDriveThrough(680, 1940, 240, 150, 'CARGO SHED', 'garage');
-  addStruct({ kind: 'solid', sub: 'barracks', x: 1000, y: 1740, w: 120, h: 95, hp: 220, dropTier: 1, label: 'DEPOT OFFICE' });
-  addCrushable(960, 1890, 68, 20, 'brick');
-  addCrushable(1038, 1890, 68, 20, 'brick');
-
-  addDriveThrough(2180, 1260, 265, 160, 'EAST SUPPLY BAY', 'warehouse');
-  addDriveThrough(2180, 1700, 245, 155, 'MUNITIONS BAY', 'hangar');
-  addStruct({ kind: 'solid', sub: 'guard_tower', x: 2510, y: 1320, w: 66, h: 66, hp: 200, dropTier: 1, label: 'WATCHTOWER' });
-  addExplosive(2480, 1440, 'silo', 'silo');
-  addExplosive(2480, 1740, 'barrel');
-  addExplosive(2514, 1740, 'barrel');
-
-  // ===== 7. SCATTERED TACTICAL COVER, BARRICADES & OUTPOSTS =====
-  const scatterSpots = [
-    [1220, 740], [1820, 740], [1220, 2340], [1820, 2340],
-    [1040, 1360], [2020, 1140], [980, 2180], [1880, 2120],
-    [320, 960], [2840, 1100], [2820, 1780], [310, 2140],
-  ];
-  for (let i = 0; i < scatterSpots.length; i++) {
-    const [sx, sy] = scatterSpots[i];
-    if (i % 3 === 0) {
-      addStruct({ kind: 'solid', sub: 'guard_tower', x: sx, y: sy, w: 60, h: 60, hp: 185, dropTier: 1, label: 'OUTPOST' });
-      addCrushable(sx - 56, sy + 18, 48, 20, 'sandbag');
-      addExplosive(sx + 70, sy + 18, 'barrel');
-    } else if (i % 3 === 1) {
-      addCrushable(sx, sy, 68, 20, 'brick');
-      addCrushable(sx + 74, sy, 68, 20, 'brick');
-      addCrushable(sx + 20, sy + 32, 32, 32, 'crate');
-      addCrushable(sx + 60, sy + 32, 32, 32, 'crate');
-    } else {
-      addCrushable(sx, sy, 62, 16, 'fence');
-      addCrushable(sx + 68, sy, 62, 16, 'fence');
-      addExplosive(sx + 48, sy + 28, 'barrel');
-      addExplosive(sx + 82, sy + 28, 'barrel');
+  function addTreeCluster(cx, cy, count, spread = 90) {
+    for (let i = 0; i < count; i++) {
+      const a = rng() * Math.PI * 2;
+      const d = rng() * spread;
+      const tx = Math.max(60, Math.min(WORLD_W - 60, Math.round(cx + Math.cos(a) * d)));
+      const ty = Math.max(120, Math.min(WORLD_H - 180, Math.round(cy + Math.sin(a) * d)));
+      trees.push({
+        id: nextTreeId++,
+        x: tx, y: ty,
+        r: 18 + Math.floor(rng() * 10),
+        crushed: false,
+        burning: 0,
+        phase: rng() * Math.PI * 2,
+      });
     }
   }
 
-  // Random extra crates/sandbags away from roads & pads
-  for (let k = 0; k < 34; k++) {
-    const rx = 240 + Math.floor(rng() * (WORLD_W - 480));
-    const ry = 240 + Math.floor(rng() * (WORLD_H - 480));
-    let blocked = false;
-    for (const r of roads) {
-      if (rx + 48 > r.x - 16 && rx < r.x + r.w + 16 && ry + 48 > r.y - 16 && ry < r.y + r.h + 16) {
-        blocked = true; break;
-      }
-    }
-    for (const p of pads) {
-      if (Math.hypot(rx - p.x, ry - p.y) < p.r + 90) { blocked = true; break; }
-    }
-    for (const s of structures) {
-      if (rx + 60 > s.x - 24 && rx < s.x + s.w + 24 && ry + 60 > s.y - 24 && ry < s.y + s.h + 24) {
-        blocked = true; break;
-      }
-    }
-    if (blocked) continue;
-    const roll = rng();
-    if (roll < 0.35) addCrushable(rx, ry, 32, 32, 'crate');
-    else if (roll < 0.65) addCrushable(rx, ry, 54, 20, 'sandbag');
-    else if (roll < 0.85) addCrushable(rx, ry, 62, 18, 'fence');
-    else addExplosive(rx, ry, 'barrel');
+  function addEncounter(triggerY, enemies) {
+    encounters.push({ id: encounters.length + 1, triggerY, triggered: false, enemies });
   }
 
-  return { seed, structures, pads, landmarks, roads, waterZones };
+  // ===== SHARED CORRIDOR SPINE & CHECKPOINT PADS =====
+  // Central vertical assault highway from beachhead/entry to north boss arena
+  roads.push({ x: 720, y: 180, w: 160, h: 5260, dir: 'v' });
+  // Cross-corridor tactical access roads
+  roads.push({ x: 180, y: 4520, w: 1240, h: 86, dir: 'h' });
+  roads.push({ x: 180, y: 2940, w: 1240, h: 86, dir: 'h' });
+  roads.push({ x: 180, y: 1420, w: 1240, h: 86, dir: 'h' });
+
+  // Concrete staging zones: Start Base (south), Mid Checkpoints, North Boss & Extraction Plaza
+  concreteZones.push({ x: 520, y: 5120, w: 560, h: 320, border: '#22c55e' });
+  concreteZones.push({ x: 300, y: 160, w: 1000, h: 760, border: mission.accent });
+
+  // Supply / Swap Pads + Extraction Pad
+  pads.push({ id: 1, x: 800, y: 5300, r: 62, name: 'DROP ZONE PAD', isExtract: false });
+  pads.push({ id: 2, x: 800, y: 3820, r: 56, name: 'CHECKPOINT ALPHA', isExtract: false });
+  pads.push({ id: 3, x: 800, y: 2040, r: 56, name: 'CHECKPOINT BRAVO', isExtract: false });
+  pads.push({ id: 4, x: 800, y: 260,  r: 68, name: 'EXTRACTION PAD', isExtract: true });
+
+  // =========================================================================
+  // MISSION 1: BLACKWATER LANDING (Night-Ops Coastal Beachhead & Harbor)
+  // =========================================================================
+  if (missionIdx === 0) {
+    // Southern dark surf shoreline
+    waterZones.push({ x: 0, y: 5450, w: WORLD_W, h: 150, bridges: [], surfSouth: true });
+    // Coastal river with twin armored bridges
+    waterZones.push({ x: 0, y: 3440, w: WORLD_W, h: 140, bridges: [{ x: 280, w: 130 }, { x: 720, w: 160 }, { x: 1190, w: 130 }] });
+    // Harbor dock canal
+    waterZones.push({ x: 0, y: 1680, w: WORLD_W, h: 120, bridges: [{ x: 710, w: 180 }, { x: 1210, w: 120 }] });
+
+    landmarks.push({ name: 'BLACKWATER BEACHHEAD', x: 800, y: 5040 });
+    landmarks.push({ name: 'BOAT SHED FLANK', x: 420, y: 4560 });
+    landmarks.push({ name: 'RIVER BRIDGEHEAD', x: 800, y: 3360 });
+    landmarks.push({ name: 'HARBOR TOWN', x: 800, y: 2480 });
+    landmarks.push({ name: 'COASTAL RADAR ARRAY', x: 1220, y: 1340 });
+    landmarks.push({ name: 'HARBOR COMMAND', x: 800, y: 680 });
+
+    // Immediate near-spawn beachhead barricades & Drive-Thru Boat Shed
+    addCrushable(620, 4960, 66, 22, 'sandbag');
+    addCrushable(700, 4960, 66, 22, 'sandbag');
+    addCrushable(840, 4960, 66, 22, 'sandbag');
+    addCrushable(920, 4960, 66, 22, 'sandbag');
+    addCrushable(640, 4880, 32, 32, 'crate');
+    addCrushable(920, 4880, 32, 32, 'crate');
+    addExplosive(760, 4860, 'barrel');
+    addExplosive(810, 4860, 'barrel');
+
+    // Drive-Thru Boat Hangars right ahead on both flanks (clear exit lanes!)
+    addDriveThrough(260, 4660, 260, 155, 'BOAT HANGAR W', 'hangar');
+    addDriveThrough(1080, 4660, 260, 155, 'BOAT HANGAR E', 'hangar');
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: 600, y: 4680, w: 68, h: 68, hp: 185, label: 'BEACH TOWER' });
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: 930, y: 4680, w: 68, h: 68, hp: 185, label: 'BEACH TOWER' });
+
+    // Pre-river town & barricades
+    addWallRow(480, 4160, 3, true, 76, 26, 150);
+    addWallRow(900, 4160, 3, true, 76, 26, 150);
+    addStruct({ kind: 'solid', sub: 'barracks', x: 250, y: 4040, w: 150, h: 96, hp: 230, label: 'SHORE BARRACKS' });
+    addStruct({ kind: 'solid', sub: 'barracks', x: 1180, y: 4040, w: 150, h: 96, hp: 230, label: 'COASTAL DEPOT' });
+    addExplosive(560, 4080, 'barrel');
+    addExplosive(594, 4080, 'barrel');
+    addExplosive(1020, 4080, 'barrel');
+
+    // North of River — Harbor Town with Drive-Thru Cargo Sheds
+    addDriveThrough(240, 2720, 270, 160, 'HARBOR SHED W', 'warehouse');
+    addDriveThrough(1090, 2720, 270, 160, 'HARBOR SHED E', 'warehouse');
+    addStruct({ kind: 'solid', sub: 'radar', tag: 'radar', x: 420, y: 2340, w: 112, h: 112, hp: 260, dropTier: 2, label: 'WEST RADAR' });
+    addStruct({ kind: 'solid', sub: 'factory', tag: 'factory', x: 1060, y: 2320, w: 165, h: 125, hp: 360, dropTier: 3, label: 'DOCK MOTOR POOL' });
+    addExplosive(620, 2380, 'silo', 'silo');
+    addExplosive(940, 2380, 'silo', 'silo');
+    addCrushable(560, 2660, 62, 18, 'fence');
+    addCrushable(980, 2660, 62, 18, 'fence');
+
+    // North of Harbor Canal — Radar Array & Command Approaches
+    addDriveThrough(260, 1180, 250, 155, 'DOCK GARAGE', 'garage');
+    addStruct({ kind: 'solid', sub: 'radar', tag: 'radar', x: 1120, y: 1200, w: 116, h: 116, hp: 280, dropTier: 2, label: 'HARBOR RADAR' });
+    addWallRow(480, 1020, 3, true, 78, 26, 170);
+    addWallRow(900, 1020, 3, true, 78, 26, 170);
+    addStruct({ kind: 'solid', sub: 'hq', tag: 'hq', x: 420, y: 560, w: 155, h: 115, hp: 380, dropTier: 3, label: 'HARBOR BUNKER' });
+    addStruct({ kind: 'solid', sub: 'barracks', x: 1030, y: 560, w: 145, h: 105, hp: 300, dropTier: 2, label: 'AIR CONTROL' });
+    addExplosive(620, 620, 'silo', 'silo');
+    addExplosive(920, 620, 'silo', 'silo');
+
+    // Coastal dark pine clusters
+    addTreeCluster(150, 5000, 7, 85);
+    addTreeCluster(1440, 4950, 7, 85);
+    addTreeCluster(150, 3850, 8, 90);
+    addTreeCluster(1440, 3820, 8, 90);
+    addTreeCluster(150, 2240, 8, 90);
+    addTreeCluster(1440, 2180, 8, 90);
+
+    // Harbor lighthouse / searchlights
+    searchlights.push({ x: 380, y: 1620, baseAngle: Math.PI * 0.55, sweepRange: 0.7, speed: 0.9, len: 380, width: 120, color: '#38bdf8' });
+    searchlights.push({ x: 1220, y: 920, baseAngle: Math.PI * 0.65, sweepRange: 0.75, speed: 1.1, len: 420, width: 130, color: '#fde047' });
+
+    // Corridor Encounters
+    addEncounter(5250, [
+      { type: 'jeep', x: 660, y: 4820 }, { type: 'jeep', x: 940, y: 4820 },
+      { type: 'aa', x: 560, y: 4540 }, { type: 'aa', x: 1040, y: 4540 },
+    ]);
+    addEncounter(4450, [
+      { type: 'tank', x: 620, y: 4000 }, { type: 'tank', x: 980, y: 4000 },
+      { type: 'jeep', x: 800, y: 3920 }, { type: 'bunker', x: 700, y: 3650 },
+    ]);
+    addEncounter(3650, [
+      { type: 'gunship', x: 500, y: 3180 }, { type: 'gunship', x: 1100, y: 3180 },
+      { type: 'tank', x: 800, y: 3100 }, { type: 'convoy', x: 260, y: 2980 },
+    ]);
+    addEncounter(2850, [
+      { type: 'aa', x: 560, y: 2440 }, { type: 'bunker', x: 1020, y: 2440 },
+      { type: 'walker', x: 800, y: 2260 }, { type: 'jeep', x: 620, y: 2180 },
+    ]);
+    addEncounter(1950, [
+      { type: 'tank', x: 640, y: 1480 }, { type: 'gunship', x: 960, y: 1480 },
+      { type: 'aa', x: 540, y: 1120 }, { type: 'bunker', x: 1060, y: 1120 },
+    ]);
+  }
+
+  // =========================================================================
+  // MISSION 2: SCORCHED REFINERY (Industrial Fuel Canyon & Wall Chokepoints)
+  // =========================================================================
+  else if (missionIdx === 1) {
+    // Cooling / slag canal with heavy steel bridges
+    waterZones.push({ x: 0, y: 3160, w: WORLD_W, h: 120, bridges: [{ x: 320, w: 120 }, { x: 710, w: 180 }, { x: 1160, w: 120 }] });
+
+    landmarks.push({ name: 'REFINERY APPROACH', x: 800, y: 5020 });
+    landmarks.push({ name: 'CHOKEPOINT WALL ALPHA', x: 800, y: 4220 });
+    landmarks.push({ name: 'FUEL PIPELINE CANYON', x: 800, y: 2620 });
+    landmarks.push({ name: 'MOTOR POOL FLANK', x: 360, y: 1840 });
+    landmarks.push({ name: 'GOLIATH PROVING GROUND', x: 800, y: 700 });
+
+    // Near-spawn barricades & Drive-Thru Pump House
+    addCrushable(640, 4960, 70, 20, 'brick');
+    addCrushable(890, 4960, 70, 20, 'brick');
+    addDriveThrough(240, 4640, 265, 160, 'PUMP HOUSE W', 'warehouse');
+    addDriveThrough(1095, 4640, 265, 160, 'PUMP HOUSE E', 'warehouse');
+
+    // Chokepoint 1: Multi-layer reinforced concrete wall across highway (blast through OR flank via Drive-Thru Motor Pools!)
+    addWallRow(520, 4240, 7, true, 78, 28, 175);
+    addWallRow(560, 4160, 6, true, 78, 28, 175);
+    addDriveThrough(180, 4120, 260, 170, 'WEST MOTOR POOL', 'hangar');
+    addDriveThrough(1160, 4120, 260, 170, 'EAST MOTOR POOL', 'hangar');
+    addExplosive(740, 4200, 'barrel');
+    addExplosive(776, 4200, 'barrel');
+    addExplosive(812, 4200, 'barrel');
+
+    // Chain-reaction Fuel Silo Canyon!
+    for (let row = 0; row < 3; row++) {
+      const sy = 2740 - row * 190;
+      addExplosive(440, sy, 'silo', 'silo');
+      addExplosive(530, sy + 20, 'barrel');
+      addExplosive(566, sy + 20, 'barrel');
+      addExplosive(1090, sy, 'silo', 'silo');
+      addExplosive(1020, sy + 20, 'barrel');
+      addExplosive(984, sy + 20, 'barrel');
+    }
+    addStruct({ kind: 'solid', sub: 'factory', tag: 'factory', x: 220, y: 2420, w: 165, h: 130, hp: 380, dropTier: 3, label: 'CRACKING PLANT' });
+    addStruct({ kind: 'solid', sub: 'factory', tag: 'factory', x: 1210, y: 2420, w: 165, h: 130, hp: 380, dropTier: 3, label: 'REFINERY CORE' });
+
+    // Chokepoint 2 + Drive-Thru Tank Bays
+    addWallRow(480, 1740, 8, true, 78, 28, 190);
+    addDriveThrough(170, 1660, 265, 165, 'ARMOR BAY W', 'garage');
+    addDriveThrough(1165, 1660, 265, 165, 'ARMOR BAY E', 'garage');
+    addExplosive(620, 1680, 'silo', 'silo');
+    addExplosive(920, 1680, 'silo', 'silo');
+
+    // Boss Arena perimeter cover
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: 380, y: 920, w: 68, h: 68, hp: 220, label: 'FLAK TOWER' });
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: 1150, y: 920, w: 68, h: 68, hp: 220, label: 'FLAK TOWER' });
+    addExplosive(480, 660, 'silo', 'silo');
+    addExplosive(1050, 660, 'silo', 'silo');
+
+    // Scorched flank trees
+    addTreeCluster(120, 4900, 6, 70);
+    addTreeCluster(1470, 4900, 6, 70);
+    addTreeCluster(120, 3550, 6, 75);
+    addTreeCluster(1470, 3550, 6, 75);
+
+    searchlights.push({ x: 400, y: 4160, baseAngle: Math.PI * 0.5, sweepRange: 0.65, speed: 1.0, len: 360, width: 120, color: '#fb923c' });
+    searchlights.push({ x: 1200, y: 1700, baseAngle: Math.PI * 0.5, sweepRange: 0.7, speed: 1.15, len: 400, width: 130, color: '#fb923c' });
+
+    addEncounter(5250, [
+      { type: 'tank', x: 640, y: 4780 }, { type: 'jeep', x: 960, y: 4780 },
+      { type: 'bunker', x: 600, y: 4320 }, { type: 'bunker', x: 1000, y: 4320 },
+    ]);
+    addEncounter(4350, [
+      { type: 'tank', x: 700, y: 3940 }, { type: 'tank', x: 900, y: 3940 },
+      { type: 'walker', x: 800, y: 3620 }, { type: 'aa', x: 520, y: 3420 },
+    ]);
+    addEncounter(3450, [
+      { type: 'gunship', x: 560, y: 2980 }, { type: 'gunship', x: 1040, y: 2980 },
+      { type: 'convoy', x: 240, y: 2980 }, { type: 'tank', x: 800, y: 2660 },
+    ]);
+    addEncounter(2550, [
+      { type: 'walker', x: 620, y: 2220 }, { type: 'walker', x: 980, y: 2220 },
+      { type: 'bunker', x: 600, y: 1840 }, { type: 'bunker', x: 1000, y: 1840 },
+    ]);
+    addEncounter(1750, [
+      { type: 'tank', x: 620, y: 1340 }, { type: 'tank', x: 980, y: 1340 },
+      { type: 'gunship', x: 800, y: 1220 }, { type: 'aa', x: 460, y: 1020 }, { type: 'aa', x: 1140, y: 1020 },
+    ]);
+  }
+
+  // =========================================================================
+  // MISSION 3: IRON CITADEL (Blackout Fortress & Sweeping Searchlights)
+  // =========================================================================
+  else {
+    // Fortified moat channel
+    waterZones.push({ x: 0, y: 2380, w: WORLD_W, h: 126, bridges: [{ x: 300, w: 125 }, { x: 705, w: 190 }, { x: 1175, w: 125 }] });
+
+    landmarks.push({ name: 'CITADEL OUTER GATE', x: 800, y: 4980 });
+    landmarks.push({ name: 'SEARCHLIGHT KILLBOX', x: 800, y: 3820 });
+    landmarks.push({ name: 'WEAPONS HANGAR ROW', x: 800, y: 2920 });
+    landmarks.push({ name: 'INNER MOAT DEFENSE', x: 800, y: 2280 });
+    landmarks.push({ name: 'DREADNOUGHT CITADEL', x: 800, y: 720 });
+
+    // Outer Gate fortifications + Neon Weapons Hangars
+    addWallRow(480, 4840, 3, true, 78, 28, 190);
+    addWallRow(900, 4840, 3, true, 78, 28, 190);
+    addDriveThrough(210, 4560, 270, 165, 'WEAPONS BAY W', 'hangar');
+    addDriveThrough(1120, 4560, 270, 165, 'WEAPONS BAY E', 'hangar');
+    addCrushable(660, 4920, 66, 20, 'sandbag');
+    addCrushable(870, 4920, 66, 20, 'sandbag');
+
+    // Killbox Sector with Searchlight Towers & Radar
+    addStruct({ kind: 'solid', sub: 'radar', tag: 'radar', x: 340, y: 3680, w: 118, h: 118, hp: 310, dropTier: 2, label: 'CITADEL RADAR W' });
+    addStruct({ kind: 'solid', sub: 'radar', tag: 'radar', x: 1140, y: 3680, w: 118, h: 118, hp: 310, dropTier: 2, label: 'CITADEL RADAR E' });
+    addWallRow(520, 3440, 7, true, 78, 28, 195);
+    addExplosive(560, 3520, 'barrel');
+    addExplosive(1010, 3520, 'barrel');
+
+    // Weapons Hangar Row (double Drive-Thru complexes!)
+    addDriveThrough(200, 2720, 280, 170, 'NEON HANGAR ALPHA', 'hangar');
+    addDriveThrough(1120, 2720, 280, 170, 'NEON HANGAR BETA', 'hangar');
+    addStruct({ kind: 'solid', sub: 'factory', tag: 'factory', x: 520, y: 2680, w: 155, h: 120, hp: 410, dropTier: 3, label: 'MECH FOUNDRY' });
+    addStruct({ kind: 'solid', sub: 'factory', tag: 'factory', x: 925, y: 2680, w: 155, h: 120, hp: 410, dropTier: 3, label: 'DRONE FACTORY' });
+
+    // North of Moat — Inner Citadel Fortress
+    addDriveThrough(220, 1480, 265, 160, 'CITADEL ARMORY W', 'warehouse');
+    addDriveThrough(1115, 1480, 265, 160, 'CITADEL ARMORY E', 'warehouse');
+    addWallRow(480, 1260, 3, true, 78, 28, 210);
+    addWallRow(900, 1260, 3, true, 78, 28, 210);
+    addStruct({ kind: 'solid', sub: 'hq', tag: 'hq', x: 350, y: 600, w: 165, h: 125, hp: 460, dropTier: 3, label: 'CITADEL CORE W' });
+    addStruct({ kind: 'solid', sub: 'hq', tag: 'hq', x: 1085, y: 600, w: 165, h: 125, hp: 460, dropTier: 3, label: 'CITADEL CORE E' });
+    addExplosive(560, 680, 'silo', 'silo');
+    addExplosive(970, 680, 'silo', 'silo');
+
+    // Dramatic sweeping searchlight cones across the blackout complex!
+    searchlights.push({ x: 360,  y: 4720, baseAngle: Math.PI * 0.35, sweepRange: 0.75, speed: 1.0,  len: 440, width: 135, color: '#38bdf8' });
+    searchlights.push({ x: 1240, y: 4720, baseAngle: Math.PI * 0.65, sweepRange: 0.75, speed: 1.1,  len: 440, width: 135, color: '#f43f5e' });
+    searchlights.push({ x: 400,  y: 3740, baseAngle: Math.PI * 0.30, sweepRange: 0.85, speed: 1.2,  len: 480, width: 145, color: '#facc15' });
+    searchlights.push({ x: 1200, y: 3740, baseAngle: Math.PI * 0.70, sweepRange: 0.85, speed: 1.05, len: 480, width: 145, color: '#38bdf8' });
+    searchlights.push({ x: 420,  y: 1240, baseAngle: Math.PI * 0.35, sweepRange: 0.8,  speed: 1.25, len: 460, width: 140, color: '#f43f5e' });
+    searchlights.push({ x: 1180, y: 1240, baseAngle: Math.PI * 0.65, sweepRange: 0.8,  speed: 1.15, len: 460, width: 140, color: '#38bdf8' });
+
+    addTreeCluster(110, 4200, 6, 65);
+    addTreeCluster(1485, 4200, 6, 65);
+
+    addEncounter(5250, [
+      { type: 'tank', x: 640, y: 4720 }, { type: 'tank', x: 960, y: 4720 },
+      { type: 'aa', x: 540, y: 4420 }, { type: 'aa', x: 1060, y: 4420 },
+    ]);
+    addEncounter(4350, [
+      { type: 'walker', x: 620, y: 3920 }, { type: 'walker', x: 980, y: 3920 },
+      { type: 'gunship', x: 800, y: 3680 }, { type: 'bunker', x: 620, y: 3520 }, { type: 'bunker', x: 980, y: 3520 },
+    ]);
+    addEncounter(3350, [
+      { type: 'gunship', x: 520, y: 2960 }, { type: 'gunship', x: 1080, y: 2960 },
+      { type: 'convoy', x: 240, y: 2980 }, { type: 'walker', x: 800, y: 2560 },
+    ]);
+    addEncounter(2450, [
+      { type: 'tank', x: 580, y: 2140 }, { type: 'tank', x: 1020, y: 2140 },
+      { type: 'bunker', x: 620, y: 1840 }, { type: 'bunker', x: 980, y: 1840 },
+    ]);
+    addEncounter(1750, [
+      { type: 'walker', x: 600, y: 1360 }, { type: 'walker', x: 1000, y: 1360 },
+      { type: 'gunship', x: 540, y: 1120 }, { type: 'gunship', x: 1060, y: 1120 },
+    ]);
+  }
+
+  return {
+    mission,
+    missionIdx,
+    seed,
+    structures,
+    pads,
+    landmarks,
+    roads,
+    concreteZones,
+    waterZones,
+    trees,
+    searchlights,
+    encounters,
+  };
 }

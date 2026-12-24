@@ -7,13 +7,15 @@
   if (!UI_SCALES[currentScale]) currentScale = 'large';
 
   let selectedVehicle = 'heli';
-  let screen = 'title'; // 'title' | 'coop' | 'playing' | 'paused'
-  let touchForced = null; // null = auto
+  let selectedMission = 0;
+  let screen = 'title'; // 'title' | 'coop' | 'playing' | 'paused' | 'clear'
+  let touchForced = null;
 
   const canvas = document.getElementById('gameCanvas');
   const mmCanvas = document.getElementById('minimap');
   const hudEl = document.getElementById('hud');
   const titleOverlay = document.getElementById('titleOverlay');
+  const clearOverlay = document.getElementById('clearOverlay');
   const coopOverlay = document.getElementById('coopOverlay');
   const pauseOverlay = document.getElementById('pauseOverlay');
   const touchLayer = document.getElementById('touchLayer');
@@ -22,7 +24,7 @@
 
   versionTag.textContent = 'v' + GAME_VERSION + ' BUILD ' + BUILD_ID;
 
-  const sim = new OutpostSim(1337);
+  const sim = new OutpostSim(0);
   const renderer = new OutpostRenderer(canvas, mmCanvas);
 
   let toastTimer = null;
@@ -46,10 +48,34 @@
   }
   applyScale(currentScale);
 
-  // Build Vehicle Picker Cards
-  const vehGrid = document.getElementById('vehGrid');
-  function renderVehicleCards() {
-    vehGrid.innerHTML = '';
+  // Mission Selector Cards
+  const missionGrid = document.getElementById('missionGrid');
+  function renderMissionCards() {
+    missionGrid.innerHTML = '';
+    for (const m of MISSIONS) {
+      const btn = document.createElement('button');
+      btn.className = 'mission-card' + (selectedMission === m.id ? ' selected' : '');
+      btn.dataset.mission = String(m.id);
+      btn.innerHTML =
+        '<div class="veh-head"><span style="color:' + m.accent + '">' + m.code + ': ' + m.name + '</span></div>' +
+        '<div style="font-size:calc(11px * var(--ui)); font-weight:800; color:#94a3b8; margin-top:2px;">' + m.subtitle + '</div>' +
+        '<div class="veh-desc">' + m.brief + '</div>';
+      btn.addEventListener('click', () => {
+        selectedMission = m.id;
+        renderMissionCards();
+        sim.reset(selectedMission, selectedVehicle, [{ slot: 0, vehicle: selectedVehicle, name: 'P1' }]);
+        sim.paused = true;
+      });
+      missionGrid.appendChild(btn);
+    }
+  }
+  renderMissionCards();
+
+  // Vehicle Selector Cards (both Title and Mission Clear screens)
+  function renderVehicleGridInto(containerId) {
+    const grid = document.getElementById(containerId);
+    if (!grid) return;
+    grid.innerHTML = '';
     for (const id of VEHICLE_ORDER) {
       const v = VEHICLES[id];
       const btn = document.createElement('button');
@@ -63,8 +89,12 @@
         selectedVehicle = id;
         renderVehicleCards();
       });
-      vehGrid.appendChild(btn);
+      grid.appendChild(btn);
     }
+  }
+  function renderVehicleCards() {
+    renderVehicleGridInto('vehGrid');
+    renderVehicleGridInto('clearVehGrid');
   }
   renderVehicleCards();
 
@@ -81,7 +111,7 @@
       sim.inputs[data.slot] = Object.assign(sim.inputs[data.slot], data.input);
     } else if (ev === 'guest_connected') {
       showCoopOk('CONNECTED TO HOST AS P' + (data.slot + 1) + '!');
-      startGame('guest');
+      startGame('guest', selectedMission);
     } else if (ev === 'snapshot') {
       sim.applySnapshot(data);
     } else if (ev === 'version_mismatch') {
@@ -96,9 +126,7 @@
     el.textContent = msg;
     el.classList.add('active');
   }
-  function clearCoopWarn() {
-    document.getElementById('coopWarn').classList.remove('active');
-  }
+  function clearCoopWarn() { document.getElementById('coopWarn').classList.remove('active'); }
   function showCoopOk(msg) {
     const el = document.getElementById('coopOk');
     el.textContent = msg;
@@ -114,6 +142,7 @@
   function setScreen(s) {
     screen = s;
     titleOverlay.classList.toggle('active', s === 'title');
+    clearOverlay.classList.toggle('active', s === 'clear');
     coopOverlay.classList.toggle('active', s === 'coop');
     pauseOverlay.classList.toggle('active', s === 'paused');
     hudEl.classList.toggle('active', s === 'playing' || s === 'paused');
@@ -121,17 +150,34 @@
     updateTouchVisibility();
   }
 
-  function startGame(mode = 'solo') {
+  function showMissionClear(data) {
+    const isFinal = data.missionIdx >= MISSIONS.length - 1;
+    document.getElementById('clearTitle').textContent = isFinal
+      ? 'CAMPAIGN VICTORY — OUTPOST X LIBERATED!'
+      : (MISSIONS[data.missionIdx].code + ' COMPLETE — ' + MISSIONS[data.missionIdx].name + '!');
+    document.getElementById('clearStats').textContent =
+      'MISSION BONUS +' + data.bonus.toLocaleString() + '  •  TOTAL SCORE ' + data.score.toLocaleString();
+    const nextBtn = document.getElementById('btnNextMission');
+    nextBtn.textContent = isFinal
+      ? '↻ PLAY CAMPAIGN AGAIN (M1)'
+      : ('▶ LAUNCH ' + MISSIONS[data.missionIdx + 1].code + ': ' + MISSIONS[data.missionIdx + 1].name);
+    renderVehicleCards();
+    setScreen('clear');
+  }
+
+  function startGame(mode = 'solo', missionIdx = selectedMission, keepScore = 0) {
     SFX.unlock();
+    selectedMission = clamp(missionIdx, 0, MISSIONS.length - 1);
+    renderMissionCards();
     if (mode === 'solo') {
       net.disconnect();
-      sim.reset(1337, selectedVehicle, [{ slot: 0, vehicle: selectedVehicle, name: 'P1' }]);
+      sim.reset(selectedMission, selectedVehicle, [{ slot: 0, vehicle: selectedVehicle, name: 'P1' }], keepScore);
     } else if (mode === 'host') {
       const slots = [{ slot: 0, vehicle: selectedVehicle, name: 'P1' }];
       for (const [slot, peer] of net.peers.entries()) {
         slots.push({ slot, vehicle: peer.vehicle || 'tank', name: 'P' + (slot + 1) });
       }
-      sim.reset(1337, selectedVehicle, slots);
+      sim.reset(selectedMission, selectedVehicle, slots, keepScore);
       net.startHiddenTabTicker(() => {
         if (screen === 'playing' && net.role === 'host') {
           sim.step(FIXED_DT);
@@ -139,8 +185,13 @@
         }
       });
     } else if (mode === 'guest') {
-      sim.reset(1337, selectedVehicle, [{ slot: 0, vehicle: 'heli', name: 'P1' }, { slot: net.localSlot, vehicle: selectedVehicle, name: 'P' + (net.localSlot + 1) }]);
+      sim.reset(selectedMission, selectedVehicle, [
+        { slot: 0, vehicle: 'heli', name: 'P1' },
+        { slot: net.localSlot, vehicle: selectedVehicle, name: 'P' + (net.localSlot + 1) },
+      ], keepScore);
     }
+    renderer.camX = sim.players[0].x;
+    renderer.camY = sim.players[0].y - 80;
     setScreen('playing');
   }
 
@@ -164,12 +215,17 @@
     if (screen === 'playing') setScreen('paused');
     else if (screen === 'paused') setScreen('playing');
   });
-  document.getElementById('btnPlaySolo').addEventListener('click', () => startGame('solo'));
+  document.getElementById('btnPlaySolo').addEventListener('click', () => startGame('solo', selectedMission, 0));
   document.getElementById('btnOpenCoop').addEventListener('click', () => { clearCoopWarn(); setScreen('coop'); });
   document.getElementById('btnCoopBack').addEventListener('click', () => setScreen('title'));
   document.getElementById('btnResume').addEventListener('click', () => setScreen('playing'));
-  document.getElementById('btnRestart').addEventListener('click', () => startGame(net.role === 'host' ? 'host' : 'solo'));
+  document.getElementById('btnRestart').addEventListener('click', () => startGame(net.role === 'host' ? 'host' : 'solo', selectedMission, 0));
   document.getElementById('btnQuitTitle').addEventListener('click', () => { net.disconnect(); setScreen('title'); });
+  document.getElementById('btnClearTitle').addEventListener('click', () => { net.disconnect(); setScreen('title'); });
+  document.getElementById('btnNextMission').addEventListener('click', () => {
+    const nextIdx = (sim.missionIdx + 1) % MISSIONS.length;
+    startGame(net.role === 'host' ? 'host' : 'solo', nextIdx, nextIdx === 0 ? 0 : sim.score);
+  });
 
   // Co-op Buttons
   document.getElementById('btnCoopHost').addEventListener('click', async () => {
@@ -195,7 +251,7 @@
     if (!res.ok) showCoopWarn(res.msg);
     else showCoopOk('REPLY ACCEPTED — CONNECTING P' + (res.slot + 1) + '...');
   });
-  document.getElementById('btnHostStart').addEventListener('click', () => startGame('host'));
+  document.getElementById('btnHostStart').addEventListener('click', () => startGame('host', selectedMission, 0));
   document.getElementById('btnGuestAccept').addEventListener('click', async () => {
     clearCoopWarn();
     const res = await net.guestAcceptOffer(document.getElementById('guestOfferIn').value, selectedVehicle);
@@ -210,9 +266,9 @@
     showCoopOk('REPLY CODE COPIED!');
   });
 
-  // Keyboard & Mouse Input
+  // Keyboard & Mouse
   const keys = new Set();
-  const mouse = { x: window.innerWidth * 0.6, y: window.innerHeight * 0.4, down: false, rdown: false };
+  const mouse = { x: window.innerWidth * 0.5, y: window.innerHeight * 0.35, down: false, rdown: false };
 
   window.addEventListener('keydown', (e) => {
     const code = e.code;
@@ -222,11 +278,10 @@
       if (code === 'Digit2') { selectedVehicle = 'vtol'; renderVehicleCards(); }
       if (code === 'Digit3') { selectedVehicle = 'tank'; renderVehicleCards(); }
       if (code === 'Digit4') { selectedVehicle = 'mech'; renderVehicleCards(); }
-      if (code === 'Enter') startGame('solo');
+      if (code === 'Enter') startGame('solo', selectedMission, 0);
     } else if (screen === 'playing' || screen === 'paused') {
-      if (code === 'KeyP' || code === 'Escape') {
-        setScreen(screen === 'playing' ? 'paused' : 'playing');
-      } else if (code === 'KeyM') {
+      if (code === 'KeyP' || code === 'Escape') setScreen(screen === 'playing' ? 'paused' : 'playing');
+      else if (code === 'KeyM') {
         SFX.setMuted(!SFX.muted);
         document.getElementById('btnMute').textContent = SFX.muted ? 'MUTED' : 'SFX';
       }
@@ -246,7 +301,6 @@
   });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-  // Clickable HUD pills
   document.getElementById('specPill').addEventListener('click', () => {
     const p = sim.players.find(pl => pl.slot === net.localSlot);
     if (p && screen === 'playing') sim.triggerPlayerSpecial(p);
@@ -280,30 +334,15 @@
       knob.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
       onVec(dx / maxR, dy / maxR, true);
     }
-    zone.addEventListener('pointerdown', (e) => {
-      SFX.unlock();
-      pid = e.pointerId;
-      zone.setPointerCapture(pid);
-      update(e.clientX, e.clientY);
-    });
-    zone.addEventListener('pointermove', (e) => {
-      if (e.pointerId === pid) update(e.clientX, e.clientY);
-    });
-    const end = (e) => {
-      if (e.pointerId !== pid) return;
-      pid = null;
-      knob.style.transform = 'translate(0,0)';
-      onVec(0, 0, false);
-    };
+    zone.addEventListener('pointerdown', (e) => { SFX.unlock(); pid = e.pointerId; zone.setPointerCapture(pid); update(e.clientX, e.clientY); });
+    zone.addEventListener('pointermove', (e) => { if (e.pointerId === pid) update(e.clientX, e.clientY); });
+    const end = (e) => { if (e.pointerId !== pid) return; pid = null; knob.style.transform = 'translate(0,0)'; onVec(0, 0, false); };
     zone.addEventListener('pointerup', end);
     zone.addEventListener('pointercancel', end);
   }
 
   bindStick('moveStick', 'moveKnob', (x, y) => { touchState.mx = x; touchState.my = y; });
-  bindStick('aimStick', 'aimKnob', (x, y, active) => {
-    touchState.ax = x; touchState.ay = y;
-    touchState.firing = active && Math.hypot(x, y) > 0.22;
-  });
+  bindStick('aimStick', 'aimKnob', (x, y, active) => { touchState.ax = x; touchState.ay = y; touchState.firing = active && Math.hypot(x, y) > 0.22; });
 
   function bindTouchBtn(id, field) {
     const el = document.getElementById(id);
@@ -325,9 +364,7 @@
 
     const p = sim.players.find(pl => pl.slot === net.localSlot) || sim.players[0];
     let aimWorld = renderer.screenToWorld(mouse.x, mouse.y);
-    if (touchState.firing && p) {
-      aimWorld = { x: p.x + touchState.ax * 220, y: p.y + touchState.ay * 220 };
-    }
+    if (touchState.firing && p) aimWorld = { x: p.x + touchState.ax * 220, y: p.y + touchState.ay * 220 };
 
     return {
       mx, my,
@@ -352,7 +389,6 @@
     document.getElementById('shdText').textContent = Math.ceil(p.shield);
     document.getElementById('shdFill').style.width = clamp((p.shield / p.maxShield) * 100, 0, 100) + '%';
 
-    // Active powerup chips
     const chips = [];
     for (const k of Object.keys(p.mods)) {
       const def = POWERUPS[k];
@@ -363,16 +399,17 @@
     if (p.magnetTimer > 0) chips.push('<span class="mod-chip">MAG ' + Math.ceil(p.magnetTimer) + 's</span>');
     document.getElementById('modsRow').innerHTML = chips.join('');
 
-    document.getElementById('hudWave').textContent = 'WAVE ' + sim.wave;
+    document.getElementById('hudMission').textContent = sim.mission.code + ': ' + sim.mission.name;
     document.getElementById('hudScore').textContent = 'SCORE ' + sim.score.toLocaleString() + (sim.combo > 1 ? '  •  x' + sim.combo : '');
-    const objLabel = sim.objectives[0] ? sim.objectives[0].label : 'FREE ROAM';
-    document.getElementById('hudObj').textContent = objLabel;
+    document.getElementById('progText').textContent = sim.progressPct + '%';
+    document.getElementById('progFill').style.width = sim.progressPct + '%';
+    document.getElementById('hudObj').textContent = sim.getObjectiveText();
 
-    // Boss bar
-    const boss = sim.enemies.find(e => e.type === 'boss');
+    const boss = sim.enemies.find(e => e.isBoss);
     const bossWrap = document.getElementById('bossBarWrap');
     if (boss) {
       bossWrap.classList.add('active');
+      document.getElementById('bossNameLbl').textContent = sim.mission.bossName;
       const pct = Math.ceil((boss.hp / boss.maxHp) * 100);
       document.getElementById('bossHpText').textContent = pct + '%';
       document.getElementById('bossFill').style.width = pct + '%';
@@ -380,7 +417,6 @@
       bossWrap.classList.remove('active');
     }
 
-    // Ability pills
     const specPill = document.getElementById('specPill');
     const specReady = p.specialCd <= 0 || p.specialCharges > 0;
     specPill.classList.toggle('ready', specReady);
@@ -390,9 +426,10 @@
     boostPill.classList.toggle('boost-ready', p.boostCd <= 0);
     boostPill.textContent = 'SHIFT: ' + v.boostName + (p.boostCd > 0 ? ' (' + Math.ceil(p.boostCd) + 's)' : ' [READY]');
 
-    const onPad = !!p.onPadId;
-    document.getElementById('swapPill').style.display = onPad ? 'inline-block' : 'none';
-    document.getElementById('tSwapBtn').style.display = onPad ? 'block' : 'none';
+    const pad = sim.pads.find(pd => pd.id === p.onPadId);
+    const onSwapPad = !!pad && !pad.isExtract;
+    document.getElementById('swapPill').style.display = onSwapPad ? 'inline-block' : 'none';
+    document.getElementById('tSwapBtn').style.display = onSwapPad ? 'block' : 'none';
   }
 
   function drainEvents() {
@@ -400,6 +437,7 @@
       const ev = sim.events.shift();
       if (ev.type === 'sfx') SFX.play(ev.data);
       else if (ev.type === 'toast') showToast(ev.data);
+      else if (ev.type === 'mission_clear') showMissionClear(ev.data);
     }
   }
 
@@ -410,7 +448,6 @@
   window.addEventListener('resize', onResize);
   onResize();
 
-  // Main fixed-timestep loop
   let lastTs = performance.now();
   let accum = 0;
 
@@ -428,9 +465,7 @@
         while (accum >= FIXED_DT) {
           sim.step(FIXED_DT);
           accum -= FIXED_DT;
-          if (net.role === 'host' && sim.tick % 3 === 0) {
-            net.broadcastSnapshot(sim.getSnapshot());
-          }
+          if (net.role === 'host' && sim.tick % 3 === 0) net.broadcastSnapshot(sim.getSnapshot());
         }
       }
       drainEvents();
@@ -441,12 +476,10 @@
     requestAnimationFrame(frame);
   }
 
-  // Initialize title backdrop preview
-  sim.reset(1337, 'heli', [{ slot: 0, vehicle: 'heli', name: 'P1' }]);
+  sim.reset(0, 'heli', [{ slot: 0, vehicle: 'heli', name: 'P1' }]);
   sim.paused = true;
   requestAnimationFrame(frame);
 
-  // Expose clean debug & automated QA API
   window.OUTPOST = {
     version: GAME_VERSION,
     buildId: BUILD_ID,
@@ -458,5 +491,6 @@
     applyScale,
     getScale: () => currentScale,
     selectVehicle: (id) => { selectedVehicle = id; renderVehicleCards(); },
+    selectMission: (idx) => { selectedMission = clamp(idx, 0, MISSIONS.length - 1); renderMissionCards(); },
   };
 })();

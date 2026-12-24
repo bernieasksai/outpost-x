@@ -1,15 +1,61 @@
 'use strict';
 
-const GAME_VERSION = '0.1.0';
+const GAME_VERSION = '0.2.0';
 const BUILD_ID = '__BUILD_ID__';
-const NET_PROTOCOL_VER = 1;
+const NET_PROTOCOL_VER = 2;
 
-const WORLD_W = 3200;
-const WORLD_H = 3200;
+// Wide vertical corridor battlefield (push south -> north at your own pace)
+const WORLD_W = 1600;
+const WORLD_H = 5600;
 const FIXED_DT = 1 / 60;
 
 const PLAYER_COLORS = ['#38bdf8', '#4ade80', '#fbbf24', '#f472b6'];
 const PLAYER_NAMES = ['P1', 'P2', 'P3', 'P4'];
+
+const MISSIONS = [
+  {
+    id: 0,
+    num: 1,
+    code: 'M1',
+    name: 'BLACKWATER LANDING',
+    subtitle: 'Night-Ops Coastal Beachhead & Harbor',
+    theme: 'coastal',
+    seed: 1011,
+    bossType: 'boss_harbor',
+    bossName: 'HARBOR COMMAND GUNSHIP',
+    accent: '#38bdf8',
+    ambientDark: 0.22,
+    brief: 'Storm the dark surf beachhead, cross the fortified river bridges, smash through Drive-Thru boat hangars, and destroy the Harbor Command Gunship.',
+  },
+  {
+    id: 1,
+    num: 2,
+    code: 'M2',
+    name: 'SCORCHED REFINERY',
+    subtitle: 'Industrial Fuel Canyon & Chokepoints',
+    theme: 'refinery',
+    seed: 2022,
+    bossType: 'boss_goliath',
+    bossName: 'SIEGE GOLIATH HEAVY TANK',
+    accent: '#fb923c',
+    ambientDark: 0.18,
+    brief: 'Breach multi-layer concrete wall chokepoints or flank via Drive-Thru motor pools, detonate chain-reaction fuel silos, and crush the Siege Goliath.',
+  },
+  {
+    id: 2,
+    num: 3,
+    code: 'M3',
+    name: 'IRON CITADEL',
+    subtitle: 'Blackout Fortress & Searchlight Killboxes',
+    theme: 'citadel',
+    seed: 3033,
+    bossType: 'boss_dreadnought',
+    bossName: 'OUTPOST X DREADNOUGHT',
+    accent: '#f43f5e',
+    ambientDark: 0.30,
+    brief: 'Infiltrate the blackout fortress under sweeping searchlights, tear through neon weapons hangars, and annihilate the Outpost X Dreadnought.',
+  },
+];
 
 const VEHICLES = {
   heli: {
@@ -23,18 +69,18 @@ const VEHICLES = {
     canCrush: false,
     canDriveThrough: false,
     radius: 24,
-    maxHp: 135,
+    maxHp: 140,
     armor: 1.0,
-    speed: 285,
+    speed: 290,
     fireRate: 0.125,
-    dmg: 18,
-    projSpeed: 760,
+    dmg: 19,
+    projSpeed: 780,
     specialName: 'CARPET BOMB',
     specialCd: 6.5,
     boostName: 'BARREL DASH',
     boostCd: 2.8,
     boostDur: 0.36,
-    desc: 'Flies over walls & buildings. Twin autocannons, screen-clearing Carpet Bomb & evasive Barrel Dash.',
+    desc: 'Flies over walls, rivers & buildings. Twin autocannons, screen-clearing Carpet Bomb & Wingman Mini-Helis.',
     powerups: ['wingman', 'hellfire', 'rotary5', 'napalm'],
   },
   vtol: {
@@ -48,18 +94,18 @@ const VEHICLES = {
     canCrush: false,
     canDriveThrough: false,
     radius: 23,
-    maxHp: 120,
+    maxHp: 125,
     armor: 0.95,
-    speed: 315,
-    fireRate: 0.145,
-    dmg: 22,
-    projSpeed: 900,
+    speed: 320,
+    fireRate: 0.14,
+    dmg: 23,
+    projSpeed: 920,
     specialName: 'LOCK BARRAGE',
     specialCd: 6.0,
     boostName: 'AFTERBURNER',
     boostCd: 3.0,
     boostDur: 0.55,
-    desc: 'Hover precision + blazing Afterburner strafing runs. Twin plasma cannons & 6-missile Lock-On Barrage.',
+    desc: 'Hover precision + blazing Afterburner strafing runs. Wall-piercing Railgun, EMP Nova & 6-missile Barrage.',
     powerups: ['railgun', 'swarm', 'emp', 'plasma_trail'],
   },
   tank: {
@@ -73,18 +119,18 @@ const VEHICLES = {
     canCrush: true,
     canDriveThrough: true,
     radius: 26,
-    maxHp: 270,
+    maxHp: 280,
     armor: 1.45,
-    speed: 205,
-    fireRate: 0.44,
-    dmg: 62,
-    projSpeed: 640,
+    speed: 210,
+    fireRate: 0.42,
+    dmg: 66,
+    projSpeed: 660,
     specialName: 'SIEGE BLAST',
     specialCd: 5.5,
     boostName: 'RAM BOOST',
-    boostCd: 3.4,
+    boostCd: 3.3,
     boostDur: 0.55,
-    desc: '360° turret, crushes fences/sandbags, drives straight through warehouses & smashes walls with Ram Boost!',
+    desc: '360° turret, flattens trees & barricades, smashes straight through Drive-Thru hangars & walls with Ram Boost!',
     powerups: ['mortar', 'twin_barrel', 'dozer', 'reactive'],
   },
   mech: {
@@ -98,18 +144,18 @@ const VEHICLES = {
     canCrush: true,
     canDriveThrough: true,
     radius: 25,
-    maxHp: 220,
+    maxHp: 230,
     armor: 1.25,
-    speed: 235,
-    fireRate: 0.17,
-    dmg: 26,
-    projSpeed: 720,
+    speed: 240,
+    fireRate: 0.165,
+    dmg: 27,
+    projSpeed: 740,
     specialName: 'ROCKET SALVO',
     specialCd: 5.8,
     boostName: 'JUMP-JET SLAM',
-    boostCd: 3.8,
+    boostCd: 3.7,
     boostDur: 0.65,
-    desc: 'Strides through drive-through buildings, leaps over walls with Jump-Jets & crushes foes with Seismic Stomp!',
+    desc: 'Strides through Drive-Thru hangars, vaults over walls & rivers with Jump-Jets & lands with a Seismic Stomp!',
     powerups: ['vulcan', 'salvo6', 'tesla', 'super_slam'],
   },
 };
@@ -154,12 +200,14 @@ const POWERUPS = {
 const UNIVERSAL_POWERUPS = ['repair', 'shield', 'special_charge', 'rapid', 'turbo', 'magnet', 'weapon_up'];
 
 const ENEMY_TYPES = {
-  jeep:    { id: 'jeep',    name: 'Gunner Jeep',    isAir: false, radius: 18, hp: 55,   speed: 155, fireRate: 1.15, dmg: 9,  projSpeed: 420, range: 430, score: 120, color: '#ef4444' },
-  tank:    { id: 'tank',    name: 'Patrol Tank',    isAir: false, radius: 24, hp: 145,  speed: 92,  fireRate: 1.9,  dmg: 22, projSpeed: 440, range: 500, score: 260, color: '#dc2626' },
-  aa:      { id: 'aa',      name: 'AA Flak Turret', isAir: false, radius: 20, hp: 110,  speed: 0,   fireRate: 0.75, dmg: 11, projSpeed: 510, range: 560, score: 220, color: '#f97316' },
-  bunker:  { id: 'bunker',  name: 'Rocket Bunker',  isAir: false, radius: 24, hp: 180,  speed: 0,   fireRate: 2.3,  dmg: 26, projSpeed: 360, range: 600, score: 300, color: '#b91c1c' },
-  gunship: { id: 'gunship', name: 'Enemy Gunship',  isAir: true,  radius: 22, hp: 115,  speed: 165, fireRate: 0.95, dmg: 12, projSpeed: 490, range: 500, score: 280, color: '#f43f5e' },
-  walker:  { id: 'walker',  name: 'Siege Walker',   isAir: false, radius: 26, hp: 230,  speed: 85,  fireRate: 1.25, dmg: 18, projSpeed: 470, range: 520, score: 420, color: '#ea580c' },
-  convoy:  { id: 'convoy',  name: 'Supply Convoy',  isAir: false, radius: 24, hp: 140,  speed: 120, fireRate: 999,  dmg: 0,  projSpeed: 0,   range: 0,   score: 500, color: '#facc15' },
-  boss:    { id: 'boss',    name: 'DREADNOUGHT',    isAir: false, radius: 66, hp: 1600, speed: 58,  fireRate: 0.85, dmg: 22, projSpeed: 450, range: 680, score: 3000,color: '#991b1b' },
+  jeep:            { id: 'jeep',            name: 'Gunner Jeep',     isAir: false, isBoss: false, radius: 18, hp: 55,   speed: 155, fireRate: 1.15, dmg: 9,  projSpeed: 420, range: 440, score: 120,  color: '#ef4444' },
+  tank:            { id: 'tank',            name: 'Patrol Tank',     isAir: false, isBoss: false, radius: 24, hp: 145,  speed: 92,  fireRate: 1.85, dmg: 22, projSpeed: 445, range: 510, score: 260,  color: '#dc2626' },
+  aa:              { id: 'aa',              name: 'AA Flak Turret',  isAir: false, isBoss: false, radius: 20, hp: 115,  speed: 0,   fireRate: 0.72, dmg: 11, projSpeed: 520, range: 570, score: 220,  color: '#f97316' },
+  bunker:          { id: 'bunker',          name: 'Rocket Bunker',   isAir: false, isBoss: false, radius: 24, hp: 185,  speed: 0,   fireRate: 2.2,  dmg: 26, projSpeed: 365, range: 600, score: 300,  color: '#b91c1c' },
+  gunship:         { id: 'gunship',         name: 'Enemy Gunship',   isAir: true,  isBoss: false, radius: 22, hp: 120,  speed: 165, fireRate: 0.95, dmg: 12, projSpeed: 490, range: 510, score: 280,  color: '#f43f5e' },
+  walker:          { id: 'walker',          name: 'Siege Walker',    isAir: false, isBoss: false, radius: 26, hp: 235,  speed: 88,  fireRate: 1.25, dmg: 18, projSpeed: 475, range: 530, score: 420,  color: '#ea580c' },
+  convoy:          { id: 'convoy',          name: 'Supply Convoy',   isAir: false, isBoss: false, radius: 24, hp: 140,  speed: 125, fireRate: 999,  dmg: 0,  projSpeed: 0,   range: 0,   score: 500,  color: '#facc15' },
+  boss_harbor:     { id: 'boss_harbor',     name: 'HARBOR COMMAND GUNSHIP', isAir: true,  isBoss: true, radius: 52, hp: 1350, speed: 105, fireRate: 0.95, dmg: 19, projSpeed: 480, range: 680, score: 2800, color: '#e11d48' },
+  boss_goliath:    { id: 'boss_goliath',    name: 'SIEGE GOLIATH TANK',     isAir: false, isBoss: true, radius: 60, hp: 1850, speed: 68,  fireRate: 0.90, dmg: 24, projSpeed: 460, range: 690, score: 3500, color: '#c2410c' },
+  boss_dreadnought:{ id: 'boss_dreadnought',name: 'OUTPOST X DREADNOUGHT',  isAir: false, isBoss: true, radius: 68, hp: 2400, speed: 58,  fireRate: 0.80, dmg: 25, projSpeed: 470, range: 720, score: 5000, color: '#991b1b' },
 };

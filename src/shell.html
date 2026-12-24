@@ -274,6 +274,10 @@
   }
   .coop-ok.active { display: block; }
 
+  @media (max-height: 480px) {
+    .touch-actions { right: 162px; bottom: 14px; flex-direction: row; gap: 8px; }
+    .touch-btn { min-width: 76px; padding: 10px 10px; font-size: 13px; }
+  }
   @media (max-width: 760px) {
     .mission-grid { grid-template-columns: 1fr; }
     .veh-grid { grid-template-columns: repeat(2, 1fr); }

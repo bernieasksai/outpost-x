@@ -37,8 +37,8 @@ class CoopNetManager {
     }
   }
 
-  checkVersion(remoteBuild, remoteVer, localBuild = BUILD_ID, localVer = GAME_VERSION) {
-    if (remoteBuild !== localBuild || remoteVer !== localVer) {
+  checkVersion(remoteBuild, remoteVer, remoteProto = null, localBuild = BUILD_ID, localVer = GAME_VERSION, localProto = NET_PROTOCOL_VER) {
+    if (remoteBuild !== localBuild || remoteVer !== localVer || remoteProto !== localProto) {
       return {
         ok: false,
         reason: 'version_mismatch',
@@ -46,10 +46,29 @@ class CoopNetManager {
         remoteBuild: remoteBuild || 'UNKNOWN',
         localVer,
         remoteVer: remoteVer || 'UNKNOWN',
-        msg: 'DIFFERENT GAME VERSIONS! YOUR BUILD: ' + localBuild + ' (v' + localVer + ') vs REMOTE BUILD: ' + (remoteBuild || '?') + ' (v' + (remoteVer || '?') + ')',
+        localProto,
+        remoteProto: remoteProto != null ? remoteProto : 'UNKNOWN',
+        msg: 'DIFFERENT GAME VERSIONS! YOUR BUILD: ' + localBuild + ' (v' + localVer + '/p' + localProto + ') vs REMOTE: ' + (remoteBuild || '?') + ' (v' + (remoteVer || '?') + '/p' + (remoteProto != null ? remoteProto : '?') + ')',
       };
     }
     return { ok: true };
+  }
+
+  getReadyPeers() {
+    const out = [];
+    for (const peer of this.peers.values()) {
+      if (peer.ready && peer.dc && peer.dc.readyState === 'open') out.push(peer);
+    }
+    return out;
+  }
+
+  prunePendingPeers() {
+    for (const [slot, peer] of this.peers.entries()) {
+      if (!peer.ready) {
+        try { peer.pc.close(); } catch (_) {}
+        this.peers.delete(slot);
+      }
+    }
   }
 
   _waitIce(pc, timeoutMs = 2500) {
@@ -65,6 +84,8 @@ class CoopNetManager {
   async hostCreateOffer(slot = null) {
     this.role = 'host';
     this.localSlot = 0;
+    // Clean up any stale unaccepted pending offers so pressing HOST ROOM twice never leaves ghost slots
+    this.prunePendingPeers();
     const targetSlot = slot || this._nextFreeSlot();
     if (targetSlot < 1 || targetSlot > 3) {
       return { ok: false, msg: 'ROOM FULL (MAX 4 PLAYERS)' };
@@ -99,7 +120,7 @@ class CoopNetManager {
     if (dec.data.t !== 'answer') {
       return { ok: false, reason: 'wrong_type', msg: "THAT'S A HOST CODE — PASTE THE GUEST'S REPLY CODE" };
     }
-    const verChk = this.checkVersion(dec.data.build, dec.data.ver);
+    const verChk = this.checkVersion(dec.data.build, dec.data.ver, dec.data.proto);
     if (!verChk.ok) {
       this.onEvent('version_mismatch', verChk);
       return verChk;
@@ -118,7 +139,7 @@ class CoopNetManager {
     if (dec.data.t !== 'offer') {
       return { ok: false, reason: 'wrong_type', msg: "THAT'S A REPLY CODE — PASTE THE HOST'S OFFER CODE" };
     }
-    const verChk = this.checkVersion(dec.data.build, dec.data.ver);
+    const verChk = this.checkVersion(dec.data.build, dec.data.ver, dec.data.proto);
     if (!verChk.ok) {
       this.onEvent('version_mismatch', verChk);
       return verChk;
@@ -155,7 +176,7 @@ class CoopNetManager {
     peer.dc.onopen = () => {
       peer.lastSeen = performance.now();
       peer.ready = true;
-      peer.dc.send(JSON.stringify({ t: 'hello', ver: GAME_VERSION, build: BUILD_ID, slot: peer.slot }));
+      peer.dc.send(JSON.stringify({ t: 'hello', ver: GAME_VERSION, build: BUILD_ID, proto: NET_PROTOCOL_VER, slot: peer.slot }));
       this.onEvent('peer_connected', { slot: peer.slot, vehicle: peer.vehicle });
     };
     peer.dc.onmessage = (ev) => {
@@ -163,24 +184,27 @@ class CoopNetManager {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.t === 'hello') {
-          const chk = this.checkVersion(msg.build, msg.ver);
+          const chk = this.checkVersion(msg.build, msg.ver, msg.proto);
           if (!chk.ok) {
-            peer.dc.send(JSON.stringify({ t: 'reject', reason: 'version_mismatch', build: BUILD_ID, ver: GAME_VERSION }));
+            peer.dc.send(JSON.stringify({ t: 'reject', reason: 'version_mismatch', build: BUILD_ID, ver: GAME_VERSION, proto: NET_PROTOCOL_VER }));
             peer.pc.close();
             this.peers.delete(peer.slot);
             this.onEvent('version_mismatch', chk);
           }
         } else if (msg.t === 'inp') {
           this.onEvent('remote_input', { slot: peer.slot, input: msg.d });
+        } else if (msg.t === 'cmd') {
+          this.onEvent('guest_command', { slot: peer.slot, cmd: msg.cmd, data: msg.data || {} });
         } else if (msg.t === 'ping') {
           if (peer.dc.readyState === 'open') peer.dc.send(JSON.stringify({ t: 'pong', ts: msg.ts }));
         }
       } catch (_) {}
     };
     peer.dc.onclose = () => {
+      const wasReady = peer.ready;
       if (this.peers.has(peer.slot)) {
         this.peers.delete(peer.slot);
-        this.onEvent('peer_disconnected', { slot: peer.slot });
+        if (wasReady) this.onEvent('peer_disconnected', { slot: peer.slot });
       }
     };
   }
@@ -188,7 +212,7 @@ class CoopNetManager {
   _wireGuestChannel(dc, vehicleId) {
     dc.onopen = () => {
       this.guestLastSeen = performance.now();
-      dc.send(JSON.stringify({ t: 'hello', ver: GAME_VERSION, build: BUILD_ID, vehicle: vehicleId }));
+      dc.send(JSON.stringify({ t: 'hello', ver: GAME_VERSION, build: BUILD_ID, proto: NET_PROTOCOL_VER, vehicle: vehicleId }));
       this._startHeartbeat();
       this.onEvent('guest_connected', { slot: this.localSlot });
     };
@@ -197,7 +221,7 @@ class CoopNetManager {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.t === 'reject' && msg.reason === 'version_mismatch') {
-          this.onEvent('version_mismatch', this.checkVersion(msg.build, msg.ver));
+          this.onEvent('version_mismatch', this.checkVersion(msg.build, msg.ver, msg.proto));
           this.disconnect();
         } else if (msg.t === 'snap') {
           this.onEvent('snapshot', msg.d);
@@ -215,7 +239,7 @@ class CoopNetManager {
     if (this.role !== 'host') return;
     const payload = JSON.stringify({ t: 'snap', d: snap });
     for (const peer of this.peers.values()) {
-      if (peer.dc && peer.dc.readyState === 'open') {
+      if (peer.ready && peer.dc && peer.dc.readyState === 'open') {
         try { peer.dc.send(payload); } catch (_) {}
       }
     }
@@ -224,6 +248,16 @@ class CoopNetManager {
   sendGuestInput(input) {
     if (this.role !== 'guest' || !this.guestDc || this.guestDc.readyState !== 'open') return;
     try { this.guestDc.send(JSON.stringify({ t: 'inp', d: input })); } catch (_) {}
+  }
+
+  sendGuestCommand(cmd, data = {}) {
+    if (this.role !== 'guest' || !this.guestDc || this.guestDc.readyState !== 'open') return false;
+    try {
+      this.guestDc.send(JSON.stringify({ t: 'cmd', cmd, data }));
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   _nextFreeSlot() {
@@ -283,27 +317,28 @@ class CoopNetManager {
     const guestBuild = opts.guestBuild || BUILD_ID;
     const hostVer = opts.hostVer || GAME_VERSION;
     const guestVer = opts.guestVer || GAME_VERSION;
+    const hostProto = opts.hostProto != null ? opts.hostProto : NET_PROTOCOL_VER;
+    const guestProto = opts.guestProto != null ? opts.guestProto : NET_PROTOCOL_VER;
 
     const offerCode = this.encodeCode({
-      t: 'offer', ver: hostVer, build: hostBuild, proto: NET_PROTOCOL_VER, slot: 1, sdp: 'v=0\r\ns=outpostx-loopback\r\n',
+      t: 'offer', ver: hostVer, build: hostBuild, proto: hostProto, slot: 1, sdp: 'v=0\r\ns=outpostx-loopback\r\n',
     });
     const decOffer = this.decodeCode(offerCode);
     if (!decOffer.ok) return { connected: false, reason: decOffer.reason };
-    const guestVerCheck = this.checkVersion(decOffer.data.build, decOffer.data.ver, guestBuild, guestVer);
+    const guestVerCheck = this.checkVersion(decOffer.data.build, decOffer.data.ver, decOffer.data.proto, guestBuild, guestVer, guestProto);
     if (!guestVerCheck.ok) {
       return { connected: false, reason: 'version_mismatch', detail: guestVerCheck };
     }
 
     const answerCode = this.encodeCode({
-      t: 'answer', ver: guestVer, build: guestBuild, proto: NET_PROTOCOL_VER, slot: 1, vehicle: 'tank', sdp: 'v=0\r\ns=outpostx-answer\r\n',
+      t: 'answer', ver: guestVer, build: guestBuild, proto: guestProto, slot: 1, vehicle: 'tank', sdp: 'v=0\r\ns=outpostx-answer\r\n',
     });
     const decAnswer = this.decodeCode(answerCode);
-    const hostVerCheck = this.checkVersion(decAnswer.data.build, decAnswer.data.ver, hostBuild, hostVer);
+    const hostVerCheck = this.checkVersion(decAnswer.data.build, decAnswer.data.ver, decAnswer.data.proto, hostBuild, hostVer, hostProto);
     if (!hostVerCheck.ok) {
       return { connected: false, reason: 'version_mismatch', detail: hostVerCheck };
     }
 
-    // Verify full state snapshot roundtrip between host sim & guest sim (including missionIdx!)
     const hostSim = new OutpostSim(1);
     hostSim.reset(1, 'heli', [
       { slot: 0, vehicle: 'heli', name: 'P1' },
@@ -315,14 +350,17 @@ class CoopNetManager {
 
     const guestSim = new OutpostSim(0);
     guestSim.reset(0, 'heli', [{ slot: 0, vehicle: 'heli', name: 'P1' }]);
-    const snap = JSON.parse(JSON.stringify(hostSim.getSnapshot()));
-    guestSim.applySnapshot(snap);
+    const rawSnap = hostSim.getSnapshot();
+    const snapJson = JSON.stringify({ t: 'snap', d: rawSnap });
+    guestSim.applySnapshot(JSON.parse(snapJson).d);
 
     const p2Host = hostSim.players.find(p => p.slot === 1);
     const p2Guest = guestSim.players.find(p => p.slot === 1);
     return {
       connected: true,
       slot: 1,
+      proto: NET_PROTOCOL_VER,
+      snapBytes: snapJson.length,
       missionSynced: guestSim.missionIdx === 1,
       syncedPlayers: guestSim.players.length,
       p2Moved: !!p2Guest && Math.round(p2Host.y) === Math.round(p2Guest.y) && p2Guest.y < 5280,

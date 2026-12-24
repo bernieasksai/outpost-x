@@ -10,6 +10,8 @@ class OutpostRenderer {
     this.camY = 5150;
     this.viewW = 1280;
     this.viewH = 800;
+    this.dpr = 1;
+    this.camZoom = 1;
     this.patterns = {};
     this._buildPatterns();
   }
@@ -102,7 +104,10 @@ class OutpostRenderer {
   }
 
   resize(w, h) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // Mobile-safe DPR cap: 1.5 on phone/compact screens, 2.0 max on desktop/tablet
+    const maxDpr = (w <= 960 || h <= 500) ? 1.5 : 2;
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    this.dpr = dpr;
     this.viewW = w;
     this.viewH = h;
     this.canvas.width = Math.max(1, Math.floor(w * dpr));
@@ -111,9 +116,22 @@ class OutpostRenderer {
   }
 
   screenToWorld(sx, sy) {
+    const z = this.camZoom || 1;
+    const effW = this.viewW / z;
+    const effH = this.viewH / z;
     return {
-      x: this.camX - this.viewW * 0.5 + sx,
-      y: this.camY - this.viewH * 0.5 + sy,
+      x: this.camX - effW * 0.5 + sx / z,
+      y: this.camY - effH * 0.5 + sy / z,
+    };
+  }
+
+  worldToScreen(wx, wy) {
+    const z = this.camZoom || 1;
+    const effW = this.viewW / z;
+    const effH = this.viewH / z;
+    return {
+      x: (wx - (this.camX - effW * 0.5)) * z,
+      y: (wy - (this.camY - effH * 0.5)) * z,
     };
   }
 
@@ -121,52 +139,74 @@ class OutpostRenderer {
     const ctx = this.ctx;
     const W = this.viewW, H = this.viewH;
     const focus = sim.players.find(p => p.slot === focusSlot) || sim.players[0];
+    const boss = sim.enemies.find(e => e.isBoss);
+
+    // Smart camera zoom: keep >= ~780 world px vertical visibility on short landscape screens (e.g. Pixel 915x412)
+    let targetZoom = H < 740 ? clamp(H / 780, 0.50, 1.0) : 1.0;
+    if (boss && focus) {
+      const spanY = Math.abs(focus.y - boss.y) + 260;
+      if (spanY > H / targetZoom) {
+        targetZoom = clamp(H / spanY, 0.45, targetZoom);
+      }
+    }
+    this.camZoom += (targetZoom - this.camZoom) * 0.15;
+    const z = this.camZoom;
+    const effW = W / z;
+    const effH = H / z;
 
     if (focus) {
-      // Slight northward look-ahead so corridor assault feels natural!
-      const halfW = W * 0.5;
-      const halfH = H * 0.5;
-      const tx = W >= WORLD_W ? WORLD_W * 0.5 : clamp(focus.x, halfW, WORLD_W - halfW);
-      const ty = clamp(focus.y - Math.min(90, H * 0.1), halfH, WORLD_H - halfH);
-      this.camX += (tx - this.camX) * 0.16;
-      this.camY += (ty - this.camY) * 0.16;
+      const halfW = effW * 0.5;
+      const halfH = effH * 0.5;
+      let tx = effW >= WORLD_W ? WORLD_W * 0.5 : clamp(focus.x, halfW, WORLD_W - halfW);
+      let ty = clamp(focus.y - Math.min(90, effH * 0.1), halfH, WORLD_H - halfH);
+      if (boss) {
+        // Keep boss cleanly framed on-screen alongside player
+        const midY = (focus.y * 0.55 + boss.y * 0.45);
+        ty = clamp(midY, halfH, WORLD_H - halfH);
+        const minBossY = boss.y - 90;
+        if (ty - halfH > minBossY) ty = clamp(minBossY + halfH, halfH, WORLD_H - halfH);
+      }
+      this.camX += (tx - this.camX) * 0.22;
+      this.camY += (ty - this.camY) * 0.22;
     }
 
     const shakeX = sim.shake > 0.2 ? (Math.random() - 0.5) * sim.shake * 1.45 : 0;
     const shakeY = sim.shake > 0.2 ? (Math.random() - 0.5) * sim.shake * 1.45 : 0;
-    const ox = Math.round(this.camX - W * 0.5 + shakeX);
-    const oy = Math.round(this.camY - H * 0.5 + shakeY);
+    const ox = Math.round(this.camX - effW * 0.5 + shakeX);
+    const oy = Math.round(this.camY - effH * 0.5 + shakeY);
 
     ctx.save();
     ctx.fillStyle = '#0d1117';
     ctx.fillRect(0, 0, W, H);
+    ctx.scale(z, z);
     ctx.translate(-ox, -oy);
 
-    this._drawTerrain(ctx, sim, ox, oy, W, H);
-    this._drawDecals(ctx, sim, ox, oy, W, H);
+    this._drawTerrain(ctx, sim, ox, oy, effW, effH);
+    this._drawDecals(ctx, sim, ox, oy, effW, effH);
     this._drawPads(ctx, sim);
-    this._drawDriveThroughInteriors(ctx, sim, ox, oy, W, H);
-    this._drawStructuresBase(ctx, sim, ox, oy, W, H);
-    this._drawTrees(ctx, sim, ox, oy, W, H);
+    this._drawDriveThroughInteriors(ctx, sim, ox, oy, effW, effH);
+    this._drawStructuresBase(ctx, sim, ox, oy, effW, effH);
+    this._drawTrees(ctx, sim, ox, oy, effW, effH);
     this._drawPickups(ctx, sim);
+    this._drawV3Hooks(ctx, sim);
 
     // Ground entities
     for (const e of sim.enemies) if (!e.isAir) this._drawEnemy(ctx, e, sim.time);
     for (const p of sim.players) if (p.alive && !VEHICLES[p.vehicle].isAir && p.jumpZ <= 0.05) this._drawPlayer(ctx, p, sim.time);
 
     // Drive-Through 2.5D roofs (cutaway alpha when ground vehicle inside!)
-    this._drawDriveThroughRoofs(ctx, sim, ox, oy, W, H);
+    this._drawDriveThroughRoofs(ctx, sim, ox, oy, effW, effH);
 
     // Air entities & Jumping Mechs
     for (const e of sim.enemies) if (e.isAir) this._drawEnemy(ctx, e, sim.time);
     for (const p of sim.players) if (p.alive && (VEHICLES[p.vehicle].isAir || p.jumpZ > 0.05)) this._drawPlayer(ctx, p, sim.time);
 
     // Heavy lingering dark smoke layer
-    this._drawSmoke(ctx, sim, ox, oy, W, H);
+    this._drawSmoke(ctx, sim, ox, oy, effW, effH);
 
     // Projectiles & Additive Neon/Glow Lighting Layer
     this._drawProjectiles(ctx, sim);
-    this._drawAdditiveLighting(ctx, sim, ox, oy, W, H);
+    this._drawAdditiveLighting(ctx, sim, ox, oy, effW, effH);
     this._drawPopups(ctx, sim);
 
     ctx.restore();
@@ -175,7 +215,7 @@ class OutpostRenderer {
     this._drawVignette(ctx, W, H, sim.mission.ambientDark || 0.22);
 
     // Objective edge arrows
-    this._drawObjectiveArrows(ctx, sim, ox, oy, W, H);
+    this._drawObjectiveArrows(ctx, sim, ox, oy, effW, effH);
 
     // Vertical corridor minimap
     if (this.mmCtx) this._drawMinimap(sim, focusSlot);
@@ -247,16 +287,25 @@ class OutpostRenderer {
       if (!w.surfSouth) { ctx.moveTo(w.x, w.y + w.h - 2); ctx.lineTo(w.x + w.w, w.y + w.h - 2); }
       ctx.stroke();
 
-      // Heavy steel girder bridges
+      // Heavy steel girder bridges (or collapsed 0.55x shallow fords)
       for (const br of (w.bridges || [])) {
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(br.x, w.y - 8, br.w, w.h + 16);
-        ctx.fillStyle = '#1e293b';
-        ctx.fillRect(br.x + 8, w.y - 4, br.w - 16, w.h + 8);
-        // Steel hazard side rails
-        ctx.fillStyle = '#eab308';
-        ctx.fillRect(br.x, w.y - 8, 6, w.h + 16);
-        ctx.fillRect(br.x + br.w - 6, w.y - 8, 6, w.h + 16);
+        if (br.state === 'ford') {
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.25)';
+          ctx.fillRect(br.x + 4, w.y, br.w - 8, w.h);
+          ctx.strokeStyle = 'rgba(186, 230, 253, 0.45)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([10, 8]);
+          ctx.strokeRect(br.x + 6, w.y + 4, br.w - 12, w.h - 8);
+          ctx.setLineDash([]);
+        } else {
+          ctx.fillStyle = '#334155';
+          ctx.fillRect(br.x, w.y - 8, br.w, w.h + 16);
+          ctx.fillStyle = '#1e293b';
+          ctx.fillRect(br.x + 8, w.y - 4, br.w - 16, w.h + 8);
+          ctx.fillStyle = br.spine ? '#eab308' : '#94a3b8';
+          ctx.fillRect(br.x, w.y - 8, 6, w.h + 16);
+          ctx.fillRect(br.x + br.w - 6, w.y - 8, 6, w.h + 16);
+        }
       }
     }
 
@@ -931,6 +980,7 @@ class OutpostRenderer {
 
     // 2. Sweeping Tactical Searchlight Cones!
     for (const sl of sim.searchlights) {
+      if (sl.disabledTimer > 0) continue;
       if (sl.y < oy - 500 || sl.y > oy + H + 500) continue;
       const ang = sl.baseAngle + Math.sin(sim.time * sl.speed + sl.x) * sl.sweepRange;
       const grad = ctx.createRadialGradient(sl.x, sl.y, 8, sl.x, sl.y, sl.len);
@@ -1089,6 +1139,68 @@ class OutpostRenderer {
       ctx.fillStyle = p.color;
       ctx.beginPath(); ctx.arc(p.x * sx, p.y * sy, p.slot === focusSlot ? 4.5 : 3.5, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+    }
+  }
+
+  // Minimal v0.3.0 placeholder hooks for Cid's Phase 2 visual overhaul
+  _drawV3Hooks(ctx, sim) {
+    // 1. Spider Mines
+    for (const m of (sim.mines || [])) {
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath(); ctx.arc(m.x, m.y, 7, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = m.armed && Math.sin(sim.time * 16) > 0 ? '#ef4444' : '#7f1d1d';
+      ctx.beginPath(); ctx.arc(m.x, m.y, 3, 0, Math.PI * 2); ctx.fill();
+    }
+    // 2. Tank Siege Mode lock ring & Mech Heat gauge
+    for (const p of sim.players) {
+      if (!p.alive) continue;
+      if (p.vehicle === 'tank' && p.siegeMode > 0) {
+        ctx.strokeStyle = p.siegeMode === 2 ? 'rgba(251, 146, 60, 0.7)' : 'rgba(250, 204, 21, 0.5)';
+        ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.arc(p.x, p.y, 44, 0, Math.PI * 2); ctx.stroke();
+      }
+      if (p.vehicle === 'mech' && p.heat > 1) {
+        const bx = p.x + 32, by = p.y - 22, bh = 44;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+        ctx.fillRect(bx, by, 7, bh);
+        const fillH = Math.round((clamp(p.heat, 0, 100) / 100) * bh);
+        ctx.fillStyle = p.overheatTimer > 0 ? '#ef4444' : (p.heat >= 70 ? '#fb923c' : '#facc15');
+        ctx.fillRect(bx + 1, by + bh - fillH, 5, fillH);
+      }
+      if (p.vehicle === 'vtol' && p.locks && p.locks.length) {
+        ctx.strokeStyle = '#f43f5e';
+        ctx.lineWidth = 2.5;
+        for (const id of p.locks) {
+          const e = sim.enemies.find(en => en.id === id);
+          if (e) ctx.strokeRect(e.x - e.radius - 4, e.y - e.radius - 4, (e.radius + 4) * 2, (e.radius + 4) * 2);
+        }
+      }
+    }
+    // 3. Painted enemies & Boss subsystems / Reactor Vent
+    for (const e of sim.enemies) {
+      if (e.paintTimer > 0) {
+        ctx.strokeStyle = '#f43f5e';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(e.x, e.y - e.radius - 14);
+        ctx.lineTo(e.x + 8, e.y - e.radius - 6);
+        ctx.lineTo(e.x, e.y - e.radius + 2);
+        ctx.lineTo(e.x - 8, e.y - e.radius - 6);
+        ctx.closePath();
+        ctx.stroke();
+      }
+      if (e.isBoss && e.subsystems) {
+        for (const sb of e.subsystems) {
+          if (sb.destroyed) continue;
+          ctx.fillStyle = '#facc15';
+          ctx.beginPath(); ctx.arc(e.x + sb.ox, e.y + sb.oy, 7, 0, Math.PI * 2); ctx.fill();
+        }
+        if (e.ventOpen) {
+          ctx.strokeStyle = '#f97316';
+          ctx.lineWidth = 4;
+          ctx.beginPath(); ctx.arc(e.x, e.y, e.radius * 0.5, 0, Math.PI * 2); ctx.stroke();
+        }
+      }
     }
   }
 }

@@ -23,6 +23,7 @@
   const versionTag = document.getElementById('versionTag');
 
   versionTag.textContent = 'v' + GAME_VERSION + ' BUILD ' + BUILD_ID;
+  document.getElementById('btnMute').textContent = SFX.muted ? 'MUTED' : 'SFX';
 
   const sim = new OutpostSim(0);
   const renderer = new OutpostRenderer(canvas, mmCanvas);
@@ -112,8 +113,22 @@
     } else if (ev === 'guest_connected') {
       showCoopOk('CONNECTED TO HOST AS P' + (data.slot + 1) + '!');
       startGame('guest', selectedMission);
+    } else if (ev === 'guest_command') {
+      if (net.role === 'host') {
+        if (data.cmd === 'restart') {
+          startGame('host', sim.missionIdx, 0);
+          net.broadcastSnapshot(sim.getSnapshot());
+        } else if (data.cmd === 'next_mission') {
+          const nextIdx = (sim.missionIdx + 1) % MISSIONS.length;
+          startGame('host', nextIdx, nextIdx === 0 ? 0 : sim.score);
+          net.broadcastSnapshot(sim.getSnapshot());
+        }
+      }
     } else if (ev === 'snapshot') {
-      sim.applySnapshot(data);
+      const applied = sim.applySnapshot(data);
+      if (applied && (screen === 'clear' || screen === 'paused') && !sim.missionCleared && sim.tick <= 12) {
+        setScreen('playing');
+      }
     } else if (ev === 'version_mismatch') {
       showCoopWarn(data.msg || 'DIFFERENT GAME VERSIONS!');
     } else if (ev === 'host_disconnected') {
@@ -173,9 +188,10 @@
       net.disconnect();
       sim.reset(selectedMission, selectedVehicle, [{ slot: 0, vehicle: selectedVehicle, name: 'P1' }], keepScore);
     } else if (mode === 'host') {
+      net.prunePendingPeers();
       const slots = [{ slot: 0, vehicle: selectedVehicle, name: 'P1' }];
-      for (const [slot, peer] of net.peers.entries()) {
-        slots.push({ slot, vehicle: peer.vehicle || 'tank', name: 'P' + (slot + 1) });
+      for (const peer of net.getReadyPeers()) {
+        slots.push({ slot: peer.slot, vehicle: peer.vehicle || 'tank', name: 'P' + (peer.slot + 1) });
       }
       sim.reset(selectedMission, selectedVehicle, slots, keepScore);
       net.startHiddenTabTicker(() => {
@@ -219,10 +235,25 @@
   document.getElementById('btnOpenCoop').addEventListener('click', () => { clearCoopWarn(); setScreen('coop'); });
   document.getElementById('btnCoopBack').addEventListener('click', () => setScreen('title'));
   document.getElementById('btnResume').addEventListener('click', () => setScreen('playing'));
-  document.getElementById('btnRestart').addEventListener('click', () => startGame(net.role === 'host' ? 'host' : 'solo', selectedMission, 0));
+  document.getElementById('btnRestart').addEventListener('click', () => {
+    const curP = sim.players.find(pl => pl.slot === net.localSlot) || sim.players[0];
+    if (curP && curP.vehicle) selectedVehicle = curP.vehicle;
+    if (net.role === 'guest') {
+      net.sendGuestCommand('restart', { missionIdx: sim.missionIdx });
+      showToast('REQUESTED MISSION RESTART FROM HOST...');
+      setScreen('playing');
+      return;
+    }
+    startGame(net.role === 'host' ? 'host' : 'solo', sim.missionIdx, 0);
+  });
   document.getElementById('btnQuitTitle').addEventListener('click', () => { net.disconnect(); setScreen('title'); });
   document.getElementById('btnClearTitle').addEventListener('click', () => { net.disconnect(); setScreen('title'); });
   document.getElementById('btnNextMission').addEventListener('click', () => {
+    if (net.role === 'guest') {
+      net.sendGuestCommand('next_mission', { missionIdx: (sim.missionIdx + 1) % MISSIONS.length });
+      showToast('REQUESTED NEXT MISSION FROM HOST...');
+      return;
+    }
     const nextIdx = (sim.missionIdx + 1) % MISSIONS.length;
     startGame(net.role === 'host' ? 'host' : 'solo', nextIdx, nextIdx === 0 ? 0 : sim.score);
   });
@@ -374,6 +405,8 @@
       special: keys.has('Space') || mouse.rdown || touchState.special,
       boost: keys.has('ShiftLeft') || keys.has('ShiftRight') || touchState.boost,
       swap: keys.has('KeyE') || touchState.swap,
+      doubleBoost: keys.has('KeyQ'),
+      doubleSpecial: keys.has('KeyF'),
     };
   }
 
@@ -397,6 +430,9 @@
     if (p.rapidTimer > 0) chips.push('<span class="mod-chip">RAPID ' + Math.ceil(p.rapidTimer) + 's</span>');
     if (p.turboTimer > 0) chips.push('<span class="mod-chip">TURBO ' + Math.ceil(p.turboTimer) + 's</span>');
     if (p.magnetTimer > 0) chips.push('<span class="mod-chip">MAG ' + Math.ceil(p.magnetTimer) + 's</span>');
+    if (p.vehicle === 'tank' && p.siegeMode > 0) chips.push('<span class="mod-chip" style="border-color:#fb923c;color:#fb923c">' + (p.siegeMode === 2 ? 'SIEGE LOCKED' : 'SIEGE...') + '</span>');
+    if (p.vehicle === 'mech' && p.heat > 0) chips.push('<span class="mod-chip" style="border-color:#ef4444;color:#fbbf24">' + (p.overheatTimer > 0 ? 'OVERHEAT!' : 'HEAT ' + Math.round(p.heat) + '%') + '</span>');
+    if (p.vehicle === 'vtol' && p.locks && p.locks.length) chips.push('<span class="mod-chip" style="border-color:#a78bfa;color:#a78bfa">LOCKS ' + p.locks.length + '</span>');
     document.getElementById('modsRow').innerHTML = chips.join('');
 
     document.getElementById('hudMission').textContent = sim.mission.code + ': ' + sim.mission.name;
@@ -461,6 +497,8 @@
         net.sendGuestInput(localInp);
       } else {
         sim.inputs[net.localSlot] = localInp;
+        if (localInp.doubleBoost) keys.delete('KeyQ');
+        if (localInp.doubleSpecial) keys.delete('KeyF');
         accum += dt;
         while (accum >= FIXED_DT) {
           sim.step(FIXED_DT);

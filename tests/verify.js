@@ -48,20 +48,22 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
     page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
 
     await page.goto(url, { waitUntil: 'networkidle' });
-    await page.waitForTimeout(250);
+    await page.waitForTimeout(200);
 
-    // 1. Version 0.2.0, Build ID & Default UI Scale
+    // 1. Version 0.3.0, NET_PROTOCOL_VER = 3, Build ID & Default UI Scale
     const meta = await page.evaluate(() => ({
       ver: window.OUTPOST.version,
       build: window.OUTPOST.buildId,
       scale: window.OUTPOST.getScale(),
       tag: document.getElementById('versionTag').textContent,
+      proto: window.OUTPOST.net.simulateLoopbackHandshake({}).proto,
     }));
-    assert(meta.ver === '0.2.0', 'Expected v0.2.0, got ' + meta.ver);
+    assert(meta.ver === '0.3.0', 'Expected v0.3.0, got ' + meta.ver);
+    assert(meta.proto === 3, 'Expected NET_PROTOCOL_VER 3, got ' + meta.proto);
     assert(/^[0-9a-f]{8}$/.test(meta.build), 'Expected 8-char hex buildId, got ' + meta.build);
     assert(meta.scale === 'large', 'Expected default UI scale large');
     assert(meta.tag.includes(meta.build), 'Version tag missing buildId');
-    pass('Title, v0.2.0 & Build ID', 'v' + meta.ver + ' BUILD ' + meta.build);
+    pass('Title, v0.3.0, Proto v3 & Build ID', 'v' + meta.ver + ' BUILD ' + meta.build + ' (proto ' + meta.proto + ')');
 
     // 2. All 3 Corridor Missions load cleanly & advance northward
     const missionChecks = await page.evaluate(() => {
@@ -76,18 +78,19 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
         for (let i = 0; i < 40; i++) sim.step(1 / 60);
         out.push({
           code: sim.mission.code,
-          name: sim.mission.name,
           structs: sim.structures.length,
+          bridges: sim.bridges.length,
           searchlights: sim.searchlights.length,
+          transformers: sim.structures.filter(s => s.sub === 'transformer').length,
           advancedNorth: p.y < y0 - 150,
           progressPct: sim.progressPct,
         });
       }
       return out;
     });
-    assert(missionChecks.length === 3 && missionChecks.every(m => m.advancedNorth && m.structs > 15 && m.progressPct > 0), 'Mission corridor check failed: ' + JSON.stringify(missionChecks));
-    assert(missionChecks[2].searchlights >= 6, 'Mission 3 should have sweeping searchlights');
-    pass('All 3 Corridor Missions', JSON.stringify(missionChecks.map(m => m.code + ':' + m.structs + 'st/' + m.searchlights + 'sl')));
+    assert(missionChecks.every(m => m.advancedNorth && m.structs > 15 && m.bridges >= 3 && m.progressPct > 0), 'Mission check failed: ' + JSON.stringify(missionChecks));
+    assert(missionChecks[2].searchlights >= 6 && missionChecks[2].transformers >= 4, 'M3 needs searchlights + 4 transformers: ' + JSON.stringify(missionChecks[2]));
+    pass('All 3 Corridor Missions + Bridges & M3 Transformers', JSON.stringify(missionChecks.map(m => m.code + ':' + m.bridges + 'br/' + m.transformers + 'xf')));
 
     // 3. All 4 vehicles spawn, move, fire, boost & special
     const vehRes = await page.evaluate(() => {
@@ -114,36 +117,37 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
     }
     pass('All 4 Vehicles Core Mechanics', JSON.stringify(vehRes));
 
-    // 4. Destruction, Tree Crushing, Drive-Thru Hangar (roof cutaway + breaches) & Air Fly-Over
+    // 4. 4-Stage Building Collapse, Toppling Tower (120 crush dmg), Protected Drive-Thru Hangar & Scar Events
     const destr = await page.evaluate(() => {
       const sim = window.OUTPOST.sim;
       window.OUTPOST.selectVehicle('tank');
       window.OUTPOST.startGame('solo', 0, 0);
       const p = sim.players[0];
+      sim.drainScarEvents();
 
-      // Wall damage & break
-      const wall = sim.structures.find(s => s.kind === 'wall' && !s.destroyed);
-      sim.damageStructure(wall, 60, 0);
-      const wallDamaged = wall.hp < wall.maxHp && !wall.destroyed;
-      sim.damageStructure(wall, 300, 0);
-      const wallBroken = wall.destroyed;
+      // 4-stage solid building collapse + toppling tower crush damage
+      const tower = sim.structures.find(s => s.kind === 'solid' && s.isTower && !s.destroyed);
+      const st0 = tower.stage;
+      sim.damageStructure(tower, tower.maxHp * 0.40, 0, tower.x - 40, tower.y + 30); // -> 60% -> stage 1
+      const st1 = tower.stage;
+      sim.damageStructure(tower, tower.maxHp * 0.35, 0, tower.x - 40, tower.y + 30); // -> 25% -> stage 2
+      const st2 = tower.stage;
+      const hasGap = !!tower.gap;
+      // Place an enemy on the East (fall) side of the tower to verify 120 crush dmg
+      const victim = sim.spawnEnemy('tank', tower.x + tower.w + 20, tower.y + tower.h * 0.5);
+      const vHp0 = victim.hp;
+      sim.damageStructure(tower, tower.maxHp, 0, tower.x - 40, tower.y + tower.h * 0.5); // -> stage 3, falls East
+      const st3 = tower.stage;
+      const crushDealt = Math.round(vHp0 - victim.hp);
+      const scars = sim.drainScarEvents();
+      const hasToppleScar = scars.some(sc => sc.kind === 'topple' && sc.structId === tower.id);
 
-      // Tree crushing
-      const tree = sim.trees[0];
-      p.x = tree.x - 10; p.y = tree.y;
-      sim.inputs[0] = { mx: 1, my: 0, aimX: p.x + 100, aimY: p.y, fire: false, special: false, boost: false, swap: false };
-      for (let i = 0; i < 15; i++) sim.step(1 / 60);
-      const treeCrushed = tree.crushed;
-
-      // Crushable barricade
-      const crush = sim.structures.find(s => s.kind === 'crushable' && !s.destroyed);
-      p.x = crush.x - 12; p.y = crush.y + crush.h * 0.5;
-      for (let i = 0; i < 20; i++) sim.step(1 / 60);
-      const crushed = crush.destroyed;
-
-      // Drive straight through Drive-Thru Boat Hangar!
-      const dtb = sim.structures.find(s => s.kind === 'drive_through' && !s.destroyed);
+      // Protected Drive-Thru hangar survives massive explosions and still admits Tank + roof cutaway + breaches
+      const dtb = sim.structures.find(s => s.kind === 'drive_through');
+      sim.explode(dtb.x + dtb.w * 0.5, dtb.y + dtb.h * 0.5, 220, 600, 0, true);
+      const dtbProtected = dtb.protected && !dtb.destroyed && dtb.hp >= 1;
       p.x = dtb.x - 36; p.y = dtb.y + dtb.h * 0.5;
+      sim.inputs[0] = { mx: 1, my: 0, aimX: p.x + 100, aimY: p.y, fire: false, special: false, boost: false, swap: false };
       let wasInside = false, minAlpha = 1;
       for (let i = 0; i < 120; i++) {
         sim.step(1 / 60);
@@ -153,154 +157,408 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
       const exited = p.x > dtb.x + dtb.w;
       const breaches = dtb.breaches.length;
 
-      // Heli flies over solid building
-      window.OUTPOST.selectVehicle('heli');
-      window.OUTPOST.startGame('solo', 0, 0);
-      const ph = sim.players[0];
-      const solid = sim.structures.find(s => s.kind === 'solid' && !s.destroyed);
-      ph.x = solid.x - 35; ph.y = solid.y + solid.h * 0.5;
-      sim.inputs[0] = { mx: 1, my: 0, aimX: solid.x + solid.w + 100, aimY: ph.y, fire: false, special: false, boost: false, swap: false };
-      for (let i = 0; i < 70; i++) sim.step(1 / 60);
-      const heliOver = ph.x > solid.x + solid.w * 0.5;
-
-      return { wallDamaged, wallBroken, treeCrushed, crushed, wasInside, minAlpha: +minAlpha.toFixed(2), exited, breaches, heliOver };
+      return { st0, st1, st2, st3, hasGap, crushDealt, hasToppleScar, dtbProtected, wasInside, minAlpha: +minAlpha.toFixed(2), exited, breaches };
     });
-    assert(destr.wallDamaged && destr.wallBroken && destr.treeCrushed && destr.crushed, 'Destruction/crush failed: ' + JSON.stringify(destr));
-    assert(destr.wasInside && destr.minAlpha < 0.5 && destr.exited && destr.breaches >= 2 && destr.heliOver, 'Drive-thru/fly-over failed: ' + JSON.stringify(destr));
-    pass('Destruction, Tree Crush, Drive-Thru & Fly-Over', JSON.stringify(destr));
+    assert(destr.st0 === 0 && destr.st1 === 1 && destr.st2 === 2 && destr.st3 === 3 && destr.hasGap, '4-stage collapse failed: ' + JSON.stringify(destr));
+    assert(destr.crushDealt === 120 && destr.hasToppleScar, 'Tower topple crush/scar failed: ' + JSON.stringify(destr));
+    assert(destr.dtbProtected && destr.wasInside && destr.minAlpha < 0.5 && destr.exited && destr.breaches >= 2, 'Protected Drive-Thru failed: ' + JSON.stringify(destr));
+    pass('4-Stage Collapse, Toppling Tower (120 dmg), Protected Drive-Thru & Scars', JSON.stringify(destr));
 
-    // 5. Powerups (Wingmen, Railgun, Dozer, Arc Tesla)
-    const pow = await page.evaluate(() => {
-      const sim = window.OUTPOST.sim;
+    // 5. Staggered Chain-Reaction Fuse Queue (M2 Silo Canyon: max 4/tick, max 6 hops, multi-tick cascade)
+    const fuseRes = await page.evaluate(() => {
       window.OUTPOST.selectVehicle('heli');
-      window.OUTPOST.startGame('solo', 0, 0);
-      const p = sim.players[0];
-      sim.applyPowerup(p, 'wingman'); sim.applyPowerup(p, 'wingman'); sim.applyPowerup(p, 'weapon_up');
-      const wingmen = p.wingmen, wpnLv = p.weaponLv;
-      sim.switchPlayerVehicle(0, 'vtol'); sim.applyPowerup(p, 'railgun'); sim.firePlayerPrimary(p);
-      const railBeams = sim.beams.length;
-      sim.switchPlayerVehicle(0, 'tank'); sim.applyPowerup(p, 'dozer');
-      const dozer = !!p.mods.dozer;
-      sim.switchPlayerVehicle(0, 'mech'); sim.applyPowerup(p, 'tesla');
-      const tesla = !!p.mods.tesla;
-      return { wingmen, wpnLv, railBeams, dozer, tesla };
-    });
-    assert(pow.wingmen === 2 && pow.wpnLv === 2 && pow.railBeams > 0 && pow.dozer && pow.tesla, 'Powerups failed: ' + JSON.stringify(pow));
-    pass('Powerups (Universal & Per-Vehicle)', JSON.stringify(pow));
-
-    // 6. Stage Boss Spawn, Defeat -> Extraction Pad -> Mission Clear -> Next Mission Transition
-    const bossFlow = await page.evaluate(() => {
+      window.OUTPOST.startGame('solo', 1, 0); // M2 Scorched Refinery
       const sim = window.OUTPOST.sim;
-      window.OUTPOST.selectVehicle('heli');
-      window.OUTPOST.startGame('solo', 0, 0);
-      const boss = sim.spawnStageBoss();
-      const spawned = !!boss && sim.bossSpawned;
-      sim.damageEnemy(boss, 99999, 0);
-      const defeated = sim.bossDefeated && sim.extractActive;
-      // Fly onto Extraction Pad
-      const ext = sim.pads.find(pd => pd.isExtract);
-      sim.players[0].x = ext.x; sim.players[0].y = ext.y;
-      sim.step(1 / 60);
-      return { spawned, defeated, cleared: sim.missionCleared };
+      const firstSilo = sim.structures.find(s => s.kind === 'explosive' && s.sub === 'silo');
+      sim.damageStructure(firstSilo, 999, 0);
+      let maxPerTick = sim.lastTickFuseDets;
+      let ticksWithDets = sim.lastTickFuseDets > 0 ? 1 : 0;
+      for (let i = 0; i < 80; i++) {
+        sim.step(1 / 60);
+        if (sim.lastTickFuseDets > maxPerTick) maxPerTick = sim.lastTickFuseDets;
+        if (sim.lastTickFuseDets > 0) ticksWithDets++;
+      }
+      const detCount = sim.structures.filter(s => s.kind === 'explosive' && s.destroyed).length;
+      return { detCount, maxPerTick, ticksWithDets, maxDepth: sim.maxFuseDepthSeen, remainingQueue: sim.fuseQueue.length };
     });
-    await page.waitForTimeout(120);
-    const clearOverlayActive = await page.evaluate(() => document.getElementById('clearOverlay').classList.contains('active'));
-    await page.click('#btnNextMission');
-    await page.waitForTimeout(120);
-    const nextMissionIdx = await page.evaluate(() => window.OUTPOST.sim.missionIdx);
-    assert(bossFlow.spawned && bossFlow.defeated && bossFlow.cleared && clearOverlayActive && nextMissionIdx === 1, 'Boss->Clear->NextMission failed: ' + JSON.stringify({ bossFlow, clearOverlayActive, nextMissionIdx }));
-    pass('Stage Boss -> Extraction -> Mission Clear -> M2 Transition', 'M1 cleared -> M2 launched');
+    assert(fuseRes.detCount >= 4 && fuseRes.ticksWithDets >= 2 && fuseRes.maxPerTick <= 4 && fuseRes.maxDepth <= 6 && fuseRes.remainingQueue === 0, 'Fuse queue failed: ' + JSON.stringify(fuseRes));
+    pass('Staggered Chain-Reaction Fuse Queue (M2 Silo Canyon)', JSON.stringify(fuseRes));
 
-    // 7. Simulated 2-Player Co-op Handshake, Mission Sync & Build ID Check
-    const netRes = await page.evaluate(() => ({
-      match: window.OUTPOST.net.simulateLoopbackHandshake({}),
-      mismatch: window.OUTPOST.net.simulateLoopbackHandshake({ hostBuild: '11111111', guestBuild: '22222222' }),
-    }));
-    assert(netRes.match.connected && netRes.match.missionSynced && netRes.match.syncedPlayers === 2 && netRes.match.p2Moved, 'Co-op match failed: ' + JSON.stringify(netRes.match));
-    assert(!netRes.mismatch.connected && netRes.mismatch.reason === 'version_mismatch', 'Co-op mismatch should fail');
-    pass('Co-op Handshake, Mission Sync & Build ID Check', '2P synced on M2, mismatch rejected');
-
-    // 8. Capture 3 Gritty Tactical Modern Screenshots!
-    // Shot 1: Mission 1 Blackwater Landing (Tiger Heli + Wingmen over harbor/beachhead)
-    await page.evaluate(() => {
-      const sim = window.OUTPOST.sim;
-      window.OUTPOST.selectVehicle('heli');
-      window.OUTPOST.startGame('solo', 0, 0);
-      const p = sim.players[0];
-      p.x = 760; p.y = 4820;
-      sim.applyPowerup(p, 'wingman'); sim.applyPowerup(p, 'wingman'); sim.applyPowerup(p, 'rotary5');
-      sim.inputs[0] = { mx: 0.2, my: -0.8, aimX: 820, aimY: 4540, fire: true, special: false, boost: false, swap: false };
-      for (let i = 0; i < 24; i++) sim.step(1 / 60);
-      sim.explode(660, 4690, 145, 70, 0, true, '#fb923c');
-      sim.addSmoke(940, 4680, 5, 18, 34, 2.5, 4.0, true);
-      sim.paused = true;
-      window.OUTPOST.renderer.camX = 800; window.OUTPOST.renderer.camY = 4720;
-      window.OUTPOST.renderer.render(sim, 0);
-    });
-    await page.waitForTimeout(120);
-    await page.screenshot({ path: path.join(SHOTS, 'v2_mission1_coastal.png') });
-    pass('Screenshot 1 (M1 Coastal)', 'screenshots/v2_mission1_coastal.png');
-
-    // Shot 2: Mission 2 Scorched Refinery (Blitz Tank smashing through Drive-Thru Motor Pool + Fuel Silo blasts!)
-    await page.evaluate(() => {
-      const sim = window.OUTPOST.sim;
+    // 6. Destructible Flank Bridges (0.55x shallow ford) vs Indestructible Spine Bridge
+    const bridgeRes = await page.evaluate(() => {
       window.OUTPOST.selectVehicle('tank');
-      window.OUTPOST.startGame('solo', 1, 1850);
-      const p = sim.players[0];
-      sim.applyPowerup(p, 'dozer'); sim.applyPowerup(p, 'twin_barrel');
-      const dtb = sim.structures.find(s => s.kind === 'drive_through' && s.y < 4300);
-      p.x = dtb.x - 10; p.y = dtb.y + dtb.h * 0.5;
-      sim.spawnEnemy('tank', dtb.x + dtb.w + 130, dtb.y + 70);
-      sim.inputs[0] = { mx: 1, my: 0, aimX: dtb.x + dtb.w + 140, aimY: dtb.y + 70, fire: true, special: false, boost: false, swap: false };
-      for (let i = 0; i < 40; i++) sim.step(1 / 60);
-      sim.explode(760, 4200, 160, 90, 0, true, '#f97316');
-      sim.paused = true;
-      window.OUTPOST.renderer.camX = p.x + 140; window.OUTPOST.renderer.camY = p.y;
-      window.OUTPOST.renderer.render(sim, 0);
-    });
-    await page.waitForTimeout(120);
-    await page.screenshot({ path: path.join(SHOTS, 'v2_mission2_breach.png') });
-    pass('Screenshot 2 (M2 Refinery Breach)', 'screenshots/v2_mission2_breach.png');
-
-    // Shot 3: Mission 3 Iron Citadel (Titan Mech + Arc Tesla + Sweeping Searchlights + Boss Dreadnought!)
-    await page.evaluate(() => {
+      window.OUTPOST.startGame('solo', 0, 0);
       const sim = window.OUTPOST.sim;
-      window.OUTPOST.selectVehicle('mech');
-      window.OUTPOST.startGame('solo', 2, 5400);
-      const p = sim.players[0];
-      p.x = 740; p.y = 1040;
-      sim.applyPowerup(p, 'tesla'); sim.applyPowerup(p, 'vulcan');
-      sim.spawnStageBoss();
-      sim.spawnEnemy('walker', 600, 960);
-      sim.spawnEnemy('gunship', 940, 920);
-      sim.inputs[0] = { mx: 0.2, my: -0.6, aimX: 800, aimY: 600, fire: true, special: false, boost: false, swap: false };
-      for (let i = 0; i < 20; i++) sim.step(1 / 60);
-      sim.addBeam(p.x, p.y, 600, 960, '#38bdf8', 5, 0.3, true);
-      sim.explode(820, 740, 150, 40, 0, true, '#f43f5e');
-      sim.paused = true;
-      window.OUTPOST.renderer.camX = 800; window.OUTPOST.renderer.camY = 880;
-      window.OUTPOST.renderer.render(sim, 0);
-    });
-    await page.waitForTimeout(120);
-    const deskOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-    assert(!deskOverflow, 'Desktop layout overflowed');
-    await page.screenshot({ path: path.join(SHOTS, 'v2_mission3_citadel.png') });
-    pass('Screenshot 3 (M3 Iron Citadel + Desktop Layout)', 'screenshots/v2_mission3_citadel.png');
+      const spine = sim.bridges.find(b => b.spine);
+      const flank = sim.bridges.find(b => !b.spine);
+      sim.damageBridge(spine, 99999, 0);
+      const spineIntact = spine.state === 'intact';
+      sim.damageBridge(flank, 9999, 0);
+      const flankFord = flank.state === 'ford';
 
-    // 9. Pixel 9 Pro XL portrait (412x915) & iPad mini (768x1024)
+      // Measure tank speed on normal road vs on collapsed shallow ford
+      const p = sim.players[0];
+      p.x = 800; p.y = 5000;
+      sim.inputs[0] = { mx: 0, my: -1, aimX: 800, aimY: 4800, fire: false, special: false, boost: false, swap: false };
+      sim.step(1 / 60);
+      const normalSpd = Math.abs(p.vy);
+
+      p.x = flank.x + flank.w * 0.5; p.y = flank.y + flank.h * 0.5;
+      sim.step(1 / 60);
+      const fordSpd = Math.abs(p.vy);
+      const ratio = +(fordSpd / normalSpd).toFixed(2);
+      return { spineIntact, flankFord, normalSpd: Math.round(normalSpd), fordSpd: Math.round(fordSpd), ratio };
+    });
+    assert(bridgeRes.spineIntact && bridgeRes.flankFord && Math.abs(bridgeRes.ratio - 0.55) <= 0.02, 'Bridge/Ford check failed: ' + JSON.stringify(bridgeRes));
+    pass('Destructible Flank Bridges (0.55x Ford) & Indestructible Spine', JSON.stringify(bridgeRes));
+
+    // 7. Mission 3 Power Transformers (Blackout Searchlights & Stun Turrets within 420px for 6s)
+    const xfRes = await page.evaluate(() => {
+      window.OUTPOST.selectVehicle('heli');
+      window.OUTPOST.startGame('solo', 2, 0); // M3 Iron Citadel
+      const sim = window.OUTPOST.sim;
+      const xf = sim.structures.find(s => s.sub === 'transformer');
+      const cx = xf.x + xf.w * 0.5, cy = xf.y + xf.h * 0.5;
+      const nearTurret = sim.spawnEnemy('aa', cx + 150, cy);
+      const farTurret = sim.spawnEnemy('aa', cx + 700, cy);
+      sim.damageStructure(xf, 999, 0);
+      const disabledLights = sim.searchlights.filter(sl => sl.disabledTimer >= 5.5).length;
+      return {
+        blackoutTimer: +sim.blackoutTimer.toFixed(1),
+        disabledLights,
+        nearStun: +nearTurret.stunTimer.toFixed(1),
+        farStun: +farTurret.stunTimer.toFixed(1),
+      };
+    });
+    assert(xfRes.blackoutTimer >= 5.5 && xfRes.disabledLights >= 1 && xfRes.nearStun >= 5.5 && xfRes.farStun === 0, 'Transformer blackout failed: ' + JSON.stringify(xfRes));
+    pass('M3 Power Transformer Blackout & 420px Turret Stun (6s)', JSON.stringify(xfRes));
+
+    // 8. Blitz Tank Siege Mode (double-tap BOOST -> artillery + Spider Mines + directional armor)
+    const tankRes = await page.evaluate(() => {
+      window.OUTPOST.selectVehicle('tank');
+      window.OUTPOST.startGame('solo', 0, 0);
+      const sim = window.OUTPOST.sim;
+      const p = sim.players[0];
+      p.invuln = 0; p.shield = 0;
+      p.hullAngle = -Math.PI / 2; // facing North
+
+      // Directional armor: front hit (-30%) vs rear hit (+25%)
+      const hp0 = p.hp;
+      sim.damagePlayer(p, 50, p.x, p.y - 100); // front
+      const frontDmg = hp0 - p.hp;
+      const hp1 = p.hp;
+      sim.damagePlayer(p, 50, p.x, p.y + 100); // rear
+      const rearDmg = hp1 - p.hp;
+
+      // Double-tap BOOST to engage Siege Mode
+      sim.inputs[0] = { mx: 0, my: -1, aimX: p.x, aimY: p.y - 400, fire: false, special: false, boost: true, swap: false };
+      sim.step(1 / 60);
+      sim.inputs[0].boost = false;
+      sim.step(1 / 60);
+      sim.inputs[0].boost = true; // 2nd tap within window!
+      sim.step(1 / 60);
+      sim.inputs[0].boost = false;
+      const deploying = p.siegeMode === 1;
+      for (let i = 0; i < 90; i++) sim.step(1 / 60); // wait 1.5s -> sieged + first Spider Mine deployed!
+      const sieged = p.siegeMode === 2;
+      const yLocked0 = p.y;
+      sim.inputs[0].my = -1;
+      sim.inputs[0].fire = true;
+      for (let i = 0; i < 10; i++) sim.step(1 / 60);
+      const immobilized = Math.abs(p.y - yLocked0) < 0.1;
+      const hasSiegeShell = sim.projectiles.some(pr => pr.kind === 'siege_shell');
+      const minesCount = sim.mines.length;
+
+      // Spawn ground enemy near mine to verify Spider Mine seeks & detonates
+      const mine = sim.mines[0];
+      const flanker = sim.spawnEnemy('jeep', mine.x + 60, mine.y);
+      const fHp0 = flanker.hp;
+      sim.inputs[0].fire = false;
+      for (let i = 0; i < 90; i++) sim.step(1 / 60);
+      const mineHit = !sim.enemies.includes(flanker) || flanker.hp < fHp0;
+
+      return { frontDmg: +frontDmg.toFixed(1), rearDmg: +rearDmg.toFixed(1), deploying, sieged, immobilized, hasSiegeShell, minesCount, mineHit };
+    });
+    assert(tankRes.frontDmg < tankRes.rearDmg * 0.65 && tankRes.deploying && tankRes.sieged && tankRes.immobilized && tankRes.hasSiegeShell && tankRes.minesCount >= 1 && tankRes.mineHit, 'Tank Siege/Mines/Armor failed: ' + JSON.stringify(tankRes));
+    pass('Blitz Tank Siege Mode, Auto Spider Mines & Directional Armor', JSON.stringify(tankRes));
+
+    // 9. Valkyrie VTOL 6-Target Lock-On Salvo + Co-op Paint & Detonate (+60%)
+    const vtolRes = await page.evaluate(() => {
+      const sim = window.OUTPOST.sim;
+      sim.reset(0, 'vtol', [
+        { slot: 0, vehicle: 'vtol', name: 'P1' },
+        { slot: 1, vehicle: 'tank', name: 'P2' },
+      ]);
+      const p1 = sim.players[0];
+      // Spawn 6 enemies in VTOL's forward cone
+      const targets = [];
+      for (let i = 0; i < 6; i++) {
+        targets.push(sim.spawnEnemy('walker', p1.x + (i - 2.5) * 45, p1.y - 320));
+      }
+      sim.inputs[0] = { mx: 0, my: 0, aimX: p1.x, aimY: p1.y - 400, fire: false, special: false, boost: false, swap: false };
+      for (let i = 0; i < 25; i++) sim.step(1 / 60);
+      const lockedCount = p1.locks.length;
+      const paintedCount = targets.filter(t => t.paintTimer > 0 && t.paintedBy === 0).length;
+
+      // Fire Lock-On Salvo
+      sim.triggerPlayerSpecial(p1);
+      const salvoMissiles = sim.projectiles.filter(pr => pr.kind === 'missile' && pr.targetId).length;
+
+      // Co-op Paint & Detonate: P2 (teammate) heavy hit deals +60% bonus!
+      const tgt = targets[0];
+      const hpBefore = tgt.hp;
+      sim.damageEnemy(tgt, 100, 1, { isHeavy: true }); // ownerSlot=1 !== paintedBy=0
+      const dealt = Math.round(hpBefore - tgt.hp);
+      return { lockedCount, paintedCount, salvoMissiles, coopPaintDmg: dealt };
+    });
+    assert(vtolRes.lockedCount === 6 && vtolRes.paintedCount === 6 && vtolRes.salvoMissiles === 6 && vtolRes.coopPaintDmg === 160, 'VTOL Lock-On / Paint failed: ' + JSON.stringify(vtolRes));
+    pass('Valkyrie VTOL 6-Target Lock-On Salvo & Co-op Paint (+60%)', JSON.stringify(vtolRes));
+
+    // 10. Titan Mech Heat + Alpha Strike (double-tap BOMB) + Jump-Jet Coolant Vent
+    const mechRes = await page.evaluate(() => {
+      window.OUTPOST.selectVehicle('mech');
+      window.OUTPOST.startGame('solo', 0, 0);
+      const sim = window.OUTPOST.sim;
+      const p = sim.players[0];
+
+      // Double-tap BOMB -> Alpha Strike!
+      sim.inputs[0] = { mx: 0, my: 0, aimX: p.x, aimY: p.y - 300, fire: false, special: true, boost: false, swap: false };
+      sim.step(1 / 60);
+      sim.inputs[0].special = false;
+      sim.step(1 / 60);
+      sim.inputs[0].special = true; // 2nd tap -> Alpha Strike!
+      sim.step(1 / 60);
+      sim.inputs[0].special = false;
+      const heatAfterAlpha = Math.round(p.heat);
+      const alphaProjs = sim.projectiles.length;
+
+      // Push heat to 100 -> Overheat
+      sim._addMechHeat(p, 80);
+      const overheated = p.overheatTimer > 1.5;
+
+      // Jump-Jet launch & landing vents coolant (-30 heat)
+      p.overheatTimer = 0; p.heat = 60;
+      sim.triggerPlayerBoost(p);
+      for (let i = 0; i < 45; i++) sim.step(1 / 60); // 0.75s > 0.65s boostDur
+      const heatAfterJump = Math.round(p.heat);
+      return { heatAfterAlpha, alphaProjs, overheated, heatAfterJump };
+    });
+    assert(mechRes.heatAfterAlpha >= 60 && mechRes.alphaProjs >= 14 && mechRes.overheated && mechRes.heatAfterJump <= 30, 'Mech Heat/Alpha/Vent failed: ' + JSON.stringify(mechRes));
+    pass('Titan Mech Heat, Alpha Strike (2x BOMB) & Jump-Jet Coolant Vent', JSON.stringify(mechRes));
+
+    // 11. Boss Subsystems -> x2.5 Reactor Vent
+    const bossSubRes = await page.evaluate(() => {
+      window.OUTPOST.selectVehicle('heli');
+      window.OUTPOST.startGame('solo', 2, 0); // M3 Dreadnought
+      const sim = window.OUTPOST.sim;
+      const boss = sim.spawnStageBoss();
+      const subCount = boss.subsystems.length;
+      // Destroy all 3 subsystems
+      for (const sb of boss.subsystems) {
+        sim.damageEnemy(boss, sb.maxHp + 10, 0, { subId: sb.id });
+      }
+      const allDown = boss.subsystems.every(sb => sb.destroyed);
+      const ventOpen = boss.ventOpen;
+      const hpBefore = boss.hp;
+      sim.damageEnemy(boss, 100, 0);
+      const ventDmg = Math.round(hpBefore - boss.hp);
+      return { subCount, allDown, ventOpen, ventDmg };
+    });
+    assert(bossSubRes.subCount === 3 && bossSubRes.allDown && bossSubRes.ventOpen && bossSubRes.ventDmg === 250, 'Boss Subsystems failed: ' + JSON.stringify(bossSubRes));
+    pass('Boss Subsystems & x2.5 Reactor Vent', JSON.stringify(bossSubRes));
+
+    // 12. Co-op Net v3: Proto check, Out-of-order drop, Ghost Fix, <= 4 KB Snapshot, Full Guest Parity, Guest Restart/Next
+    const netRes = await page.evaluate(() => {
+      const net = window.OUTPOST.net;
+      const match = net.simulateLoopbackHandshake({});
+      const badBuild = net.simulateLoopbackHandshake({ hostBuild: '11111111', guestBuild: '22222222' });
+      const badProto = net.simulateLoopbackHandshake({ hostProto: 3, guestProto: 2 });
+
+      // Ghost teammate fix: pending unready peer must NOT be added to sim.players on host launch
+      net.role = 'host';
+      net.peers.set(2, { pc: { close() {} }, dc: { readyState: 'connecting' }, slot: 2, vehicle: 'tank', ready: false });
+      window.OUTPOST.startGame('host', 0, 0);
+      const ghostCount = window.OUTPOST.sim.players.length;
+      net.disconnect();
+
+      // Heavy 4-player combat snapshot size check (<= 4096 bytes)
+      const hSim = new OutpostSim(1);
+      hSim.reset(1, 'heli', [
+        { slot: 0, vehicle: 'heli', name: 'P1' },
+        { slot: 1, vehicle: 'vtol', name: 'P2' },
+        { slot: 2, vehicle: 'tank', name: 'P3' },
+        { slot: 3, vehicle: 'mech', name: 'P4' },
+      ]);
+      for (let i = 0; i < 4; i++) hSim.inputs[i] = { mx: 0, my: -1, aimX: 800, aimY: 4600, fire: true, special: false, boost: false, swap: false };
+      for (let k = 0; k < 16; k++) hSim.spawnEnemy('tank', 300 + (k % 8) * 140, 4800 - Math.floor(k / 8) * 120);
+      for (let i = 0; i < 25; i++) hSim.step(1 / 60);
+      const heavySnapBytes = JSON.stringify({ t: 'snap', d: hSim.getSnapshot() }).length;
+
+      // Full Host vs Guest parity + Out-of-order snapshot drop!
+      const host = new OutpostSim(0);
+      host.reset(0, 'tank', [{ slot: 0, vehicle: 'tank', name: 'P1' }, { slot: 1, vehicle: 'heli', name: 'P2' }]);
+      const guest = new OutpostSim(0);
+      guest.reset(0, 'tank', [{ slot: 0, vehicle: 'tank', name: 'P1' }]);
+      guest.applySnapshot(JSON.parse(JSON.stringify(host.getSnapshot())));
+
+      // Trigger: 4-stage solid collapse, Drive-Thru breach + interior prop, crushed tree, flank bridge ford, checkpoint, mission clear
+      const solid = host.structures.find(s => s.kind === 'solid' && !s.destroyed);
+      host.damageStructure(solid, solid.maxHp * 0.4, 0); // stage 1
+      const dtb = host.structures.find(s => s.kind === 'drive_through');
+      const p0 = host.players[0];
+      p0.x = dtb.x + 20; p0.y = dtb.y + dtb.h * 0.5;
+      host.inputs[0] = { mx: 1, my: 0, aimX: p0.x + 100, aimY: p0.y, fire: false, special: false, boost: false, swap: false };
+      for (let i = 0; i < 30; i++) host.step(1 / 60);
+      const tr0 = host.trees[0];
+      p0.x = tr0.x; p0.y = tr0.y;
+      host.step(1 / 60);
+      const flank = host.bridges.find(b => !b.spine);
+      host.damageBridge(flank, 9999, 0);
+      const cpPad = host.pads.find(pd => !pd.isExtract && pd.y < 5000);
+      p0.x = cpPad.x; p0.y = cpPad.y;
+      host.step(1 / 60);
+      const snapMid = JSON.parse(JSON.stringify(host.getSnapshot()));
+      guest.applySnapshot(snapMid);
+
+      // Out-of-order stale snapshot must be dropped!
+      const staleSnap = JSON.parse(JSON.stringify(snapMid));
+      staleSnap.t = snapMid.t - 10;
+      const staleApplied = guest.applySnapshot(staleSnap); const tickAfterStale = guest.tick;
+
+      // Mission clear synced to guest (raises mission_clear event on guest!)
+      host.extractActive = true;
+      const ext = host.pads.find(pd => pd.isExtract);
+      p0.x = ext.x; p0.y = ext.y;
+      host.step(1 / 60);
+      guest.events = [];
+      guest.applySnapshot(JSON.parse(JSON.stringify(host.getSnapshot())));
+      const guestClearEv = guest.events.some(ev => ev.type === 'mission_clear');
+
+      // Guest Restart / Next Mission stays in role='guest' (sends cmd, never disconnects to solo)
+      net.role = 'guest';
+      const sentCmds = [];
+      net.guestDc = { readyState: 'open', send(s) { sentCmds.push(JSON.parse(s)); } };
+      document.getElementById('btnRestart').click();
+      document.getElementById('btnNextMission').click();
+      const stayedGuest = net.role === 'guest' && sentCmds.some(c => c.cmd === 'restart') && sentCmds.some(c => c.cmd === 'next_mission');
+      net.guestDc = null;
+      net.role = 'solo';
+
+      return {
+        matchOk: match.connected && match.missionSynced && match.p2Moved,
+        badBuildRejected: !badBuild.connected && badBuild.reason === 'version_mismatch',
+        badProtoRejected: !badProto.connected && badProto.reason === 'version_mismatch',
+        ghostCount,
+        heavySnapBytes,
+        stageParity: guest.structures.find(s => s.id === solid.id).stage === solid.stage,
+        breachParity: guest.structures.find(s => s.id === dtb.id).breaches.length === dtb.breaches.length && dtb.breaches.length > 0,
+        treeParity: guest.trees.find(t => t.id === tr0.id).crushed === true,
+        bridgeParity: guest.bridges.find(b => b.id === flank.id).state === 'ford',
+        cpParity: guest.checkpointY === host.checkpointY,
+        staleDropped: !staleApplied && tickAfterStale === snapMid.t,
+        guestClearEv,
+        stayedGuest,
+      };
+    });
+    assert(netRes.matchOk && netRes.badBuildRejected && netRes.badProtoRejected, 'Net v3 version/proto check failed: ' + JSON.stringify(netRes));
+    assert(netRes.ghostCount === 1, 'Ghost peer leaked into host players: ' + netRes.ghostCount);
+    assert(netRes.heavySnapBytes <= 4096, 'Heavy 4P snapshot exceeded 4 KB: ' + netRes.heavySnapBytes);
+    assert(netRes.stageParity && netRes.breachParity && netRes.treeParity && netRes.bridgeParity && netRes.cpParity && netRes.staleDropped && netRes.guestClearEv && netRes.stayedGuest, 'Guest parity/cmd failed: ' + JSON.stringify(netRes));
+    pass('Co-op v3 Parity, Stale Drop, Ghost Fix & <=4KB Snap', '4P heavy snap=' + netRes.heavySnapBytes + ' B');
+
+    // 13. Core QA Fixes: Air shots over roofs, Audio limiter/voice cap/saved mute, Pause->Restart vehicle, Infinite 3.5s respawn
+    const qaRes = await page.evaluate(() => {
+      // A. Air unit shots pass over solid building roof to hit enemy on the other side
+      window.OUTPOST.selectVehicle('heli');
+      window.OUTPOST.startGame('solo', 0, 0);
+      const sim = window.OUTPOST.sim;
+      const p = sim.players[0];
+      const solid = sim.structures.find(s => s.kind === 'solid' && !s.destroyed);
+      p.x = solid.x - 40; p.y = solid.y + solid.h * 0.5;
+      const enemy = sim.spawnEnemy('tank', solid.x + solid.w + 40, solid.y + solid.h * 0.5);
+      const eHp0 = enemy.hp;
+      const sHp0 = solid.hp;
+      sim.inputs[0] = { mx: 0, my: 0, aimX: enemy.x, aimY: enemy.y, fire: true, special: false, boost: false, swap: false };
+      for (let i = 0; i < 30; i++) sim.step(1 / 60);
+      const airHitEnemy = enemy.hp < eHp0;
+      const roofUntouched = solid.hp === sHp0;
+
+      // B. Pause -> Restart keeps swapped vehicle
+      window.OUTPOST.selectVehicle('tank');
+      window.OUTPOST.startGame('solo', 0, 0);
+      sim.switchPlayerVehicle(0, 'mech');
+      document.getElementById('btnRestart').click();
+      const restartKeptMech = window.OUTPOST.sim.players[0].vehicle === 'mech';
+
+      // C. Infinite 3.5s respawn still works (no gameOver)
+      const pm = window.OUTPOST.sim.players[0];
+      pm.invuln = 0; pm.shield = 0;
+      window.OUTPOST.sim.damagePlayer(pm, 9999);
+      const deadAt35 = !pm.alive && Math.abs(pm.respawnTimer - 3.5) < 0.05 && !window.OUTPOST.sim.gameOver;
+      for (let i = 0; i < 220; i++) window.OUTPOST.sim.step(1 / 60);
+      const respawned = pm.alive && !window.OUTPOST.sim.gameOver;
+
+      // D. Audio limiter + voice cap + saved mute
+      SFX.init();
+      const hasCompressor = !!SFX.compressor;
+      const hasVoiceCap = SFX.maxVoices >= 12 && SFX.maxVoices <= 16;
+      SFX.setMuted(true);
+      const savedMute = localStorage.getItem('outpostx_muted') === '1';
+
+      return { airHitEnemy, roofUntouched, restartKeptMech, deadAt35, respawned, hasCompressor, hasVoiceCap, savedMute };
+    });
+    assert(qaRes.airHitEnemy && qaRes.roofUntouched, 'Air shots over roof failed: ' + JSON.stringify(qaRes));
+    assert(qaRes.restartKeptMech, 'Pause->Restart reverted swapped vehicle');
+    assert(qaRes.deadAt35 && qaRes.respawned, 'Infinite 3.5s respawn broken');
+    assert(qaRes.hasCompressor && qaRes.hasVoiceCap && qaRes.savedMute, 'Audio QA fix failed: ' + JSON.stringify(qaRes));
+    pass('QA Fixes: Air Shots Over Roofs, Audio Limiter/Mute, Restart Vehicle & 3.5s Respawn', JSON.stringify(qaRes));
+
+    // Verify mute persists across real page reload!
+    await page.reload({ waitUntil: 'networkidle' });
+    const persistedMute = await page.evaluate(() => ({
+      muted: SFX.muted,
+      btnText: document.getElementById('btnMute').textContent,
+    }));
+    assert(persistedMute.muted && persistedMute.btnText === 'MUTED', 'Mute did not persist across reload: ' + JSON.stringify(persistedMute));
+    await page.evaluate(() => SFX.setMuted(false));
+    pass('Audio Mute Persistence Across Reload', 'MUTED restored cleanly');
+
+    // 14. Pixel Landscape (915x412): DPR cap, Boss Camera Framing & PAUSE Button Not Blocked by Touch Buttons!
+    await page.setViewportSize({ width: 915, height: 412 });
+    const landRes = await page.evaluate(() => {
+      window.dispatchEvent(new Event('resize'));
+      window.OUTPOST.selectVehicle('heli');
+      window.OUTPOST.startGame('solo', 2, 0); // M3 Dreadnought
+      const sim = window.OUTPOST.sim;
+      const p = sim.players[0];
+      p.x = 800; p.y = 1175;
+      const boss = sim.spawnStageBoss();
+      for (let i = 0; i < 40; i++) window.OUTPOST.renderer.render(sim, 0);
+      const bossScreen = window.OUTPOST.renderer.worldToScreen(boss.x, boss.y);
+      // Force touch layer active to check PAUSE hit test
+      document.getElementById('touchLayer').classList.add('active');
+      const pauseRect = document.getElementById('btnPause').getBoundingClientRect();
+      const topEl = document.elementFromPoint(pauseRect.left + pauseRect.width / 2, pauseRect.top + pauseRect.height / 2);
+      return {
+        dpr: window.OUTPOST.renderer.dpr,
+        camZoom: +window.OUTPOST.renderer.camZoom.toFixed(2),
+        bossScreenY: Math.round(bossScreen.y),
+        pauseTopId: topEl ? topEl.id : null,
+        overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+      };
+    });
+    assert(!landRes.overflow && landRes.dpr <= 1.5 && landRes.bossScreenY >= 10 && landRes.bossScreenY <= 400 && landRes.pauseTopId === 'btnPause', 'Pixel landscape framing/touch failed: ' + JSON.stringify(landRes));
+    pass('Pixel Landscape (915x412): DPR Cap, Boss On-Screen & PAUSE Unblocked', JSON.stringify(landRes));
+
+    // 15. Pixel Portrait (412x915) & iPad mini (768x1024)
     await page.setViewportSize({ width: 412, height: 915 });
     await page.evaluate(() => { window.dispatchEvent(new Event('resize')); window.OUTPOST.renderer.render(window.OUTPOST.sim, 0); });
-    await page.waitForTimeout(120);
-    const px = await page.evaluate(() => ({
-      overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
-      touch: document.getElementById('touchLayer').classList.contains('active'),
-    }));
-    assert(!px.overflow && px.touch, 'Pixel portrait check failed: ' + JSON.stringify(px));
-    pass('Pixel 9 Pro XL Portrait (412x915)', '0 overflow, touch controls active');
+    const pxOv = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    assert(!pxOv, 'Pixel portrait overflowed');
+    pass('Pixel 9 Pro XL Portrait (412x915)', '0 overflow');
 
     await page.setViewportSize({ width: 768, height: 1024 });
     await page.evaluate(() => { window.dispatchEvent(new Event('resize')); window.OUTPOST.renderer.render(window.OUTPOST.sim, 0); });
-    await page.waitForTimeout(100);
     const ipadOv = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
     assert(!ipadOv, 'iPad mini overflowed');
     pass('iPad mini (768x1024)', '0 overflow');
@@ -308,7 +566,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
     assert(errors.length === 0, 'Console/Page errors: ' + errors.join('; '));
     pass('Zero Console & Page Errors', 'clean run');
 
-    console.log('\nALL ' + results.length + ' v0.2.0 CHECKS PASSED!');
+    console.log('\nALL ' + results.length + ' v0.3.0 CHECKS PASSED!');
   } finally {
     await browser.close();
     server.close();

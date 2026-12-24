@@ -4,9 +4,24 @@ class SoundEngine {
   constructor() {
     this.ctx = null;
     this.muted = false;
+    try {
+      this.muted = localStorage.getItem('outpostx_muted') === '1';
+    } catch (_) {}
     this.master = null;
+    this.compressor = null;
     this.noiseBuf = null;
     this.lastTime = {};
+    this.maxVoices = 14;
+    this.activeVoices = 0;
+    this._boomWindow = []; // timestamps of recent boom/bigboom (max 3 per 100ms)
+
+    if (typeof document !== 'undefined' && document.addEventListener) {
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && this.ctx && this.ctx.state !== 'running' && !this.muted) {
+          this.ctx.resume().catch(() => {});
+        }
+      });
+    }
   }
 
   init() {
@@ -16,8 +31,21 @@ class SoundEngine {
       if (!AC) return;
       this.ctx = new AC();
       this.master = this.ctx.createGain();
-      this.master.gain.value = 0.28;
-      this.master.connect(this.ctx.destination);
+      this.master.gain.value = this.muted ? 0 : 0.28;
+
+      if (typeof this.ctx.createDynamicsCompressor === 'function') {
+        this.compressor = this.ctx.createDynamicsCompressor();
+        this.compressor.threshold.setValueAtTime(-12, this.ctx.currentTime);
+        this.compressor.knee.setValueAtTime(6, this.ctx.currentTime);
+        this.compressor.ratio.setValueAtTime(12, this.ctx.currentTime);
+        this.compressor.attack.setValueAtTime(0.003, this.ctx.currentTime);
+        this.compressor.release.setValueAtTime(0.15, this.ctx.currentTime);
+        this.master.connect(this.compressor);
+        this.compressor.connect(this.ctx.destination);
+      } else {
+        this.master.connect(this.ctx.destination);
+      }
+
       const len = this.ctx.sampleRate * 1.2;
       this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
       const d = this.noiseBuf.getChannelData(0);
@@ -27,13 +55,14 @@ class SoundEngine {
 
   unlock() {
     this.init();
-    if (this.ctx && this.ctx.state === 'suspended') {
+    if (this.ctx && this.ctx.state !== 'running') {
       this.ctx.resume().catch(() => {});
     }
   }
 
   setMuted(m) {
     this.muted = !!m;
+    try { localStorage.setItem('outpostx_muted', this.muted ? '1' : '0'); } catch (_) {}
     if (this.master && this.ctx) {
       this.master.gain.setValueAtTime(this.muted ? 0 : 0.28, this.ctx.currentTime);
     }
@@ -41,10 +70,27 @@ class SoundEngine {
 
   _canPlay(key, minGap) {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return false;
+    if (this.activeVoices >= this.maxVoices) return false;
     const now = this.ctx.currentTime;
     if (this.lastTime[key] && now - this.lastTime[key] < minGap) return false;
+    if (key === 'boom' || key === 'bigboom') {
+      this._boomWindow = this._boomWindow.filter(ts => now - ts < 0.1);
+      if (this._boomWindow.length >= 3) return false;
+      this._boomWindow.push(now);
+    }
     this.lastTime[key] = now;
     return true;
+  }
+
+  _trackVoice(node) {
+    this.activeVoices++;
+    let done = false;
+    const dec = () => {
+      if (done) return;
+      done = true;
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
+    };
+    node.onended = dec;
   }
 
   play(type, vol = 1) {
@@ -92,34 +138,48 @@ class SoundEngine {
       if (!this._canPlay('boost', 0.1)) return;
       this._osc('sawtooth', 180, 440, 0.22, 0.22 * vol, now);
       this._noise(0.24, 1500, 0.2 * vol, now);
-    } else if (type === 'emp') {
+    } else if (type === 'emp' || type === 'blackout') {
       if (!this._canPlay('emp', 0.12)) return;
       this._osc('sine', 880, 90, 0.38, 0.38 * vol, now);
     } else if (type === 'tesla') {
       if (!this._canPlay('tesla', 0.08)) return;
       this._osc('sawtooth', 1200, 320, 0.09, 0.18 * vol, now);
+    } else if (type === 'siege') {
+      if (!this._canPlay('siege', 0.15)) return;
+      this._osc('sawtooth', 160, 75, 0.24, 0.32 * vol, now);
+      this._noise(0.18, 420, 0.22 * vol, now);
+    } else if (type === 'lock') {
+      if (!this._canPlay('lock', 0.09)) return;
+      this._osc('sine', 960, 1320, 0.06, 0.14 * vol, now);
+    } else if (type === 'overheat') {
+      if (!this._canPlay('overheat', 0.2)) return;
+      this._noise(0.35, 2200, 0.28 * vol, now);
+      this._osc('sawtooth', 260, 90, 0.28, 0.22 * vol, now);
     } else if (type === 'swap') {
+      if (!this._canPlay('swap', 0.08)) return;
       this._osc('square', 330, 660, 0.12, 0.22 * vol, now);
       this._osc('square', 660, 880, 0.12, 0.22 * vol, now + 0.09);
     }
   }
 
   _osc(type, f0, f1, dur, gainVal, t) {
+    if (this.activeVoices >= this.maxVoices) return;
     const o = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     o.type = type;
     o.frequency.setValueAtTime(f0, t);
-    o.frequency.exponentialRampToValueAtTime(Math.max(15, f1), t + dur);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
     g.gain.setValueAtTime(gainVal, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     o.connect(g);
     g.connect(this.master);
+    this._trackVoice(o);
     o.start(t);
     o.stop(t + dur + 0.02);
   }
 
   _noise(dur, freq, gainVal, t) {
-    if (!this.noiseBuf) return;
+    if (!this.noiseBuf || this.activeVoices >= this.maxVoices) return;
     const s = this.ctx.createBufferSource();
     s.buffer = this.noiseBuf;
     const flt = this.ctx.createBiquadFilter();
@@ -131,6 +191,7 @@ class SoundEngine {
     s.connect(flt);
     flt.connect(g);
     g.connect(this.master);
+    this._trackVoice(s);
     s.start(t);
     s.stop(t + dur + 0.02);
   }

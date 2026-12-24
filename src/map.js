@@ -39,6 +39,12 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
       extH: 22,          // 2.5D south-facing facade height
       hp: 200, maxHp: 200,
       destroyed: false,
+      stage: 0,
+      collapseT: 0,
+      fallDir: null,
+      gap: null,
+      protected: false,
+      isTower: false,
       roofAlpha: 1,
       breaches: [],      // { x, y, r }
       interiorProps: [], // { x, y, kind: 'crate'|'barrel', destroyed }
@@ -49,6 +55,8 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
       neonColor: mission.accent,
     }, s);
     obj.maxHp = obj.hp;
+    if (s.protected === undefined) obj.protected = (obj.kind === 'drive_through');
+    if (s.isTower === undefined) obj.isTower = (obj.sub === 'radar' || obj.sub === 'guard_tower');
     structures.push(obj);
     return obj;
   }
@@ -119,6 +127,25 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
       blastDmg: isSilo ? 160 : 95,
       dropTier: isSilo ? 2 : 0,
       label: isSilo ? 'FUEL SILO' : '',
+    });
+  }
+
+  function addTransformer(x, y, label = 'POWER TRANSFORMER') {
+    return addStruct({
+      kind: 'explosive',
+      sub: 'transformer',
+      tag: 'transformer',
+      x, y,
+      w: 54, h: 54,
+      extH: 18,
+      hp: 70,
+      blastR: 110,
+      blastDmg: 60,
+      blackoutR: DESTRUCTION_CFG.transformerBlackoutR,
+      blackoutDur: DESTRUCTION_CFG.transformerStunDur,
+      dropTier: 1,
+      label,
+      neonColor: '#38bdf8',
     });
   }
 
@@ -389,6 +416,12 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
     addExplosive(970, 680, 'silo', 'silo');
 
     // Dramatic sweeping searchlight cones across the blackout complex!
+    // Mission 3 Power Transformers: destroying blacks out nearby searchlights & stuns turrets within 420px for 6s
+    addTransformer(420, 4680, 'SW TRANSFORMER');
+    addTransformer(1126, 4680, 'SE TRANSFORMER');
+    addTransformer(450, 3680, 'NW TRANSFORMER');
+    addTransformer(1096, 3680, 'NE TRANSFORMER');
+
     searchlights.push({ x: 360,  y: 4720, baseAngle: Math.PI * 0.35, sweepRange: 0.75, speed: 1.0,  len: 440, width: 135, color: '#38bdf8' });
     searchlights.push({ x: 1240, y: 4720, baseAngle: Math.PI * 0.65, sweepRange: 0.75, speed: 1.1,  len: 440, width: 135, color: '#f43f5e' });
     searchlights.push({ x: 400,  y: 3740, baseAngle: Math.PI * 0.30, sweepRange: 0.85, speed: 1.2,  len: 480, width: 145, color: '#facc15' });
@@ -421,6 +454,33 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
     ]);
   }
 
+  // Normalize bridges: central spine bridges are indestructible; flank bridges collapse into 0.55x shallow fords
+  const bridges = [];
+  let nextBridgeId = 1;
+  for (let wi = 0; wi < waterZones.length; wi++) {
+    const wz = waterZones[wi];
+    const brList = wz.bridges || [];
+    for (let bi = 0; bi < brList.length; bi++) {
+      const b = brList[bi];
+      const isSpine = (b.x <= 800 && b.x + b.w >= 720);
+      const hp = isSpine ? 99999 : (260 + missionIdx * 20);
+      b.id = nextBridgeId++;
+      b.waterIdx = wi;
+      b.y = wz.y;
+      b.h = wz.h;
+      b.spine = isSpine;
+      b.hp = hp;
+      b.maxHp = hp;
+      b.state = 'intact'; // 'intact' | 'ford'
+      bridges.push(b);
+    }
+  }
+
+  for (let si = 0; si < searchlights.length; si++) {
+    searchlights[si].id = si + 1;
+    searchlights[si].disabledTimer = 0;
+  }
+
   return {
     mission,
     missionIdx,
@@ -431,6 +491,7 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
     roads,
     concreteZones,
     waterZones,
+    bridges,
     trees,
     searchlights,
     encounters,

@@ -1,8 +1,8 @@
 'use strict';
 
-const GAME_VERSION = '0.2.0';
+const GAME_VERSION = '0.3.0';
 const BUILD_ID = '__BUILD_ID__';
-const NET_PROTOCOL_VER = 2;
+const NET_PROTOCOL_VER = 3;
 
 // Wide vertical corridor battlefield (push south -> north at your own pace)
 const WORLD_W = 1600;
@@ -210,4 +210,79 @@ const ENEMY_TYPES = {
   boss_harbor:     { id: 'boss_harbor',     name: 'HARBOR COMMAND GUNSHIP', isAir: true,  isBoss: true, radius: 52, hp: 1350, speed: 105, fireRate: 0.95, dmg: 19, projSpeed: 480, range: 680, score: 2800, color: '#e11d48' },
   boss_goliath:    { id: 'boss_goliath',    name: 'SIEGE GOLIATH TANK',     isAir: false, isBoss: true, radius: 60, hp: 1850, speed: 68,  fireRate: 0.90, dmg: 24, projSpeed: 460, range: 690, score: 3500, color: '#c2410c' },
   boss_dreadnought:{ id: 'boss_dreadnought',name: 'OUTPOST X DREADNOUGHT',  isAir: false, isBoss: true, radius: 68, hp: 2400, speed: 58,  fireRate: 0.80, dmg: 25, projSpeed: 470, range: 720, score: 5000, color: '#991b1b' },
+};
+
+
+// v0.3.0 Data-Driven Class Ability & Resource Table
+const CLASS_ABILITIES = {
+  heli: {
+    resource: { kind: 'none', label: '', max: 0 },
+    special: { id: 'carpet_bomb', name: 'CARPET BOMB', isHeavy: true },
+    boost: { id: 'barrel_dash', name: 'BARREL DASH' },
+    doubleTapBoost: null,
+    doubleTapSpecial: null,
+    directionalArmor: false,
+  },
+  vtol: {
+    resource: { kind: 'locks', label: 'LOCKS', max: 6, maxSwarm: 8, coneRad: 0.52, range: 720, lockTime: 0.25, paintDur: 4.5, coopDetonateMult: 1.60, soloDetonateMult: 1.25 },
+    special: { id: 'lock_salvo', name: 'LOCK BARRAGE', isHeavy: true, lockBonusMult: 1.25, homingTurn: 12.0 },
+    boost: { id: 'afterburner', name: 'AFTERBURNER' },
+    doubleTapBoost: null,
+    doubleTapSpecial: null,
+    directionalArmor: false,
+  },
+  tank: {
+    resource: { kind: 'mode', label: 'SIEGE', deployDur: 0.70, siegeDmgMult: 1.60, siegeRateMult: 1.35, siegeSplash: 110, siegeProjSpeed: 960, siegeLife: 1.32, mineInterval: 4.0, mineMax: 3, mineArmTime: 0.8, mineDetectR: 140, mineSplash: 90, mineDmg: 110 },
+    special: { id: 'siege_blast', name: 'SIEGE BLAST', isHeavy: true },
+    boost: { id: 'ram_boost', name: 'RAM BOOST' },
+    doubleTapBoost: { id: 'siege_toggle', name: 'SIEGE MODE' },
+    doubleTapSpecial: null,
+    directionalArmor: { frontArcRad: 0.96, rearArcRad: 2.18, frontMult: 0.70, rearMult: 1.25 },
+  },
+  mech: {
+    resource: { kind: 'heat', label: 'HEAT', max: 100, primaryHeat: 3.5, salvoHeat: 22, alphaHeat: 45, coolRate: 14, walkCoolRate: 18, hotThresh: 70, hotDmgMult: 1.15, overheatDur: 2.2, overheatSlowMult: 0.65, jumpVentAmount: 30 },
+    special: { id: 'rocket_salvo', name: 'ROCKET SALVO', isHeavy: true },
+    boost: { id: 'jump_jet', name: 'JUMP-JET SLAM' },
+    doubleTapBoost: null,
+    doubleTapSpecial: { id: 'alpha_strike', name: 'ALPHA STRIKE', isHeavy: true },
+    directionalArmor: { frontArcRad: 0.96, rearArcRad: 2.18, frontMult: 0.70, rearMult: 1.25 },
+  },
+};
+
+// v0.3.0 Destructible Boss Subsystems -> exposes x2.5 Reactor Vent
+const BOSS_SUBSYSTEMS = {
+  boss_harbor: [
+    { id: 'pod_l', name: 'PORT ROCKET POD', ox: -36, oy: 10, hp: 320 },
+    { id: 'pod_r', name: 'STARBOARD ROCKET POD', ox: 36, oy: 10, hp: 320 },
+    { id: 'rotor', name: 'TAIL ROTOR', ox: 0, oy: -42, hp: 280 },
+  ],
+  boss_goliath: [
+    { id: 'tread_l', name: 'LEFT TREAD', ox: -40, oy: 0, hp: 380 },
+    { id: 'tread_r', name: 'RIGHT TREAD', ox: 40, oy: 0, hp: 380 },
+    { id: 'cannon', name: 'SIEGE CANNON', ox: 0, oy: 28, hp: 420 },
+  ],
+  boss_dreadnought: [
+    { id: 'turret_l', name: 'PORT TURRET', ox: -46, oy: 12, hp: 440 },
+    { id: 'turret_r', name: 'STARBOARD TURRET', ox: 46, oy: 12, hp: 440 },
+    { id: 'vent_baffle', name: 'VENT BAFFLE', ox: 0, oy: -38, hp: 360 },
+  ],
+};
+const REACTOR_VENT_MULT = 2.5;
+
+// v0.3.0 Destruction & Set-Piece Constants
+const DESTRUCTION_CFG = {
+  stage1Thresh: 0.66,
+  stage2Thresh: 0.33,
+  collapseCrushDmg: 120,
+  collapseExtMult: 0.45,
+  towerFallMult: 1.20,
+  fuseMinTicks: 8,   // ~133ms at 60Hz
+  fuseJitterTicks: 5, // 8..12 ticks = 133..200ms
+  fuseMaxPerTick: 4,
+  fuseMaxHops: 6,
+  fordSpeedMult: 0.55,
+  rubbleEnemySpeedMult: 0.80,
+  transformerBlackoutR: 420,
+  transformerStunDur: 6.0,
+  scarLogCap: 600,
 };

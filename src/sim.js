@@ -820,6 +820,19 @@ class OutpostSim {
     return false;
   }
 
+  // Spawn a structure's hidden medal exactly once (medalDrop is cleared on release).
+  _releaseMedalDrop(s, cx, cy) {
+    if (!s.medalDrop) return null;
+    const type = s.medalDrop;
+    s.medalDrop = null;
+    const pk = this.spawnPickup(cx, cy, type);
+    if (pk) {
+      pk.life = 9999; // hidden medals persist like the free off-road ones
+      this.addPopup(pk.x, pk.y - 22, 'MEDAL REVEALED!', (POWERUPS[type] && POWERUPS[type].color) || '#facc15', 1.1);
+    }
+    return pk;
+  }
+
   damageStructure(s, amount, ownerSlot = -1, srcX = null, srcY = null, fuseDepth = 0) {
     if (s.destroyed) return;
     // Protect Drive-Thru hangars so they never lose Drive-Thru interior/roof-cutaway gameplay
@@ -870,6 +883,7 @@ class OutpostSim {
 
     if (s.kind === 'explosive') {
       this._pushDelta({ k: 'st', id: s.id, hp: 0, st: 3, d: 1 });
+      if (s.medalDrop) this._releaseMedalDrop(s, cx, cy);
       // Staggered fuse queue instead of instant recursion!
       this._scheduleFuse(s, fuseDepth, ownerSlot);
       // If depth 0 (direct hit), process immediately on this tick if under cap so direct shots feel snappy
@@ -883,7 +897,13 @@ class OutpostSim {
       this.spawnParticles(cx, cy, 10, '#a8a29e', 40, 150, 3, 7, 0.25, 0.55);
       this.score += 35;
       this._pushDelta({ k: 'st', id: s.id, hp: 0, st: 3, d: 1 });
-      if (s.dropTier > 0 && this.rng() < 0.4) this.spawnPickup(cx, cy);
+      if (s.medalDrop) {
+        // Hidden medal crate (incl. Miclus): always release its medal, whatever destroyed it
+        // (bullets, crushing, mortar, explosions, chain reactions). Cleared so it can never double-spawn.
+        this._releaseMedalDrop(s, cx, cy);
+      } else if (s.dropTier > 0 && this.rng() < 0.4) {
+        this.spawnPickup(cx, cy);
+      }
       return;
     }
 
@@ -895,6 +915,7 @@ class OutpostSim {
       this.score += 80;
       this.addPopup(cx, cy - 12, 'WALL BREACHED!', '#e2e8f0', 1.0);
       this._pushDelta({ k: 'st', id: s.id, hp: 0, st: 3, d: 1 });
+      if (s.medalDrop) this._releaseMedalDrop(s, cx, cy);
       return;
     }
 
@@ -944,7 +965,7 @@ class OutpostSim {
     this._pushDelta({ k: 'st', id: s.id, hp: 0, st: 3, d: 1, fd: s.fallDir });
 
     if (s.medalDrop) {
-      this.spawnPickup(cx, cy, s.medalDrop);
+      this._releaseMedalDrop(s, cx, cy);
     } else if (s.dropTier > 0) {
       this.spawnPickup(cx, cy);
       if (s.dropTier >= 2) this.spawnPickup(cx + 28, cy + 12);
@@ -1094,10 +1115,13 @@ class OutpostSim {
       if (diff <= abil.directionalArmor.frontArcRad) {
         dmg *= abil.directionalArmor.frontMult;
         // Visual-only front-armor ricochet feedback (Endless War 5 / Tiger Tank feel)
-        this.emit('sfx', 'ricochet');
+        // Ricochet SFX shares the 0.35 s popup throttle so sustained front hits don't spam ~30 sounds/sec
+        // (also limits the co-op 'sf' ricochet deltas sent to guests).
+        const ricochetCue = (p._ricochetPopupCd || 0) <= 0;
+        if (ricochetCue) this.emit('sfx', 'ricochet');
         this.spawnParticles(p.x + Math.cos(atkAng) * 18, p.y + Math.sin(atkAng) * 18, 6, '#fef08a', 90, 240, 2, 5, 0.12, 0.30);
         this.emitFx({ kind: 'ricochet', slot: p.slot, x: Math.round(p.x + Math.cos(atkAng) * 18), y: Math.round(p.y + Math.sin(atkAng) * 18), angle: atkAng });
-        if ((p._ricochetPopupCd || 0) <= 0) {
+        if (ricochetCue) {
           p._ricochetPopupCd = 0.35;
           this.addPopup(p.x, p.y - 44, 'RICOCHET!', '#fde047', 1.0);
         }

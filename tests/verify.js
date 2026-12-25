@@ -1004,6 +1004,135 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
     );
     pass('v0.4.0 Medals + Chain, Weapon Archetypes, Ricochet FX, H+V Camera Deadzone, Ally Markers & 0.5x Scar Cap', JSON.stringify(juiceRes));
 
+    // 28. v0.4.0 QA P1: Hidden medal crates release their medal on every destruction path (bullets, crush, mortar, explosion) incl. Miclus in M1/M2/M3
+    const crateRes = await page.evaluate(() => {
+      const methods = ['bullets', 'crush', 'mortar', 'explosion'];
+      const out = { missions: {}, failures: [] };
+      const medalCount = (sim, type, cx, cy) => sim.pickups.filter(pk => pk.type === type && Math.hypot(pk.x - cx, pk.y - cy) < 80).length;
+      const idle = (cx, cy) => ({ mx: 0, my: 0, aimX: cx, aimY: cy - 400, fire: false, special: false, boost: false, swap: false });
+      const destroyBy = (sim, p, s, cx, cy, method) => {
+        sim.enemies.length = 0;
+        p.invuln = 999;
+        if (method === 'bullets') {
+          p.x = cx; p.y = cy + 140;
+          for (let shot = 0; shot < 12 && !s.destroyed; shot++) {
+            sim.projectiles.push({ id: sim.nextEntId++, fromPlayer: true, ownerSlot: 0, isAir: false, isHeavy: false,
+              x: cx, y: cy + 60, vx: 0, vy: -500, dmg: 12, radius: 5, splash: 0, homing: false, life: 1.0, color: '#fbbf24', kind: 'bullet' });
+            for (let k = 0; k < 12; k++) sim.step(1 / 60);
+          }
+        } else if (method === 'crush') {
+          p.x = cx; p.y = cy + 70; p.vx = 0; p.vy = 0;
+          sim.inputs[0] = { mx: 0, my: -1, aimX: cx, aimY: cy - 400, fire: false, special: false, boost: false, swap: false };
+          for (let k = 0; k < 60 && !s.destroyed; k++) sim.step(1 / 60);
+          sim.inputs[0] = idle(cx, cy);
+        } else if (method === 'mortar') {
+          p.x = cx + 300; p.y = cy + 300;
+          sim.explodeGround(cx, cy, 120, 400, 0, '#fb923c');
+        } else {
+          p.x = cx + 300; p.y = cy + 300;
+          sim.explode(cx, cy, 120, 400, 0, true, '#fb923c');
+        }
+      };
+      const freshTank = (m) => { window.OUTPOST.selectVehicle('tank'); window.OUTPOST.startGame('solo', m); return window.OUTPOST.sim; };
+      const tryCollect = (sim, p, type, cx, cy) => {
+        const pk = sim.pickups.find(q => q.type === type && Math.hypot(q.x - cx, q.y - cy) < 80);
+        const c0 = p.medalsCollected || 0;
+        const score0 = sim.score;
+        if (pk) { p.x = pk.x; p.y = pk.y; p.vx = 0; p.vy = 0; }
+        for (let k = 0; k < 3; k++) sim.step(1 / 60);
+        return !!pk && (p.medalsCollected || 0) > c0 && sim.score > score0 && !sim.pickups.includes(pk);
+      };
+      for (let m = 0; m < 3; m++) {
+        let sim = freshTank(m);
+        const crates = sim.structures.filter(s => s.kind === 'crushable' && s.medalDrop).map(s => ({ id: s.id, type: s.medalDrop }));
+        const mres = { crates: crates.length, types: crates.map(c => c.type), cases: [], miclusMethods: [] };
+        crates.forEach((c, ci) => {
+          const method = methods[ci % methods.length];
+          sim = freshTank(m);
+          const p = sim.players[0];
+          const s = sim.structures.find(st => st.id === c.id);
+          const cx = s.x + s.w * 0.5, cy = s.y + s.h * 0.5;
+          const before = medalCount(sim, c.type, cx, cy);
+          destroyBy(sim, p, s, cx, cy, method);
+          // Crushing drives the tank onto the crate, so the revealed medal can be collected on the spot
+          const crushGot = method === 'crush' && (p.medalsCollected || 0) > 0;
+          const after = medalCount(sim, c.type, cx, cy) + (crushGot ? 1 : 0);
+          sim.damageStructure(s, 999, 0, cx, cy);
+          sim.explodeGround(cx, cy, 120, 400, 0, '#fb923c');
+          sim.explode(cx, cy, 120, 400, 0, true, '#fb923c');
+          const afterRepeat = medalCount(sim, c.type, cx, cy) + (crushGot ? 1 : 0);
+          const guest = new OutpostSim(m);
+          guest.reset(m, 'tank', [{ slot: 0, vehicle: 'tank', name: 'P1' }, { slot: 1, vehicle: 'heli', name: 'P2' }]);
+          guest.applySnapshot(JSON.parse(JSON.stringify(sim.getSnapshot())));
+          // If the crushing tank already collected it, the guest must instead see the synced score gain
+          const guestSees = crushGot ? (guest.score === sim.score && sim.score > 0) : medalCount(guest, c.type, cx, cy) >= 1;
+          const collected = crushGot || tryCollect(sim, p, c.type, cx, cy);
+          const r = { mission: m + 1, type: c.type, method, destroyed: !!s.destroyed, before, after, afterRepeat, guestSees, collected };
+          mres.cases.push(r);
+          if (!(r.destroyed && after === before + 1 && afterRepeat === after && guestSees && collected)) out.failures.push(r);
+        });
+        const mic = crates.find(c => c.type === 'medal_miclus');
+        mres.miclus = !!mic;
+        if (!mic) out.failures.push({ mission: m + 1, missingMiclusCrate: true });
+        for (const method of (mic ? methods : [])) {
+          sim = freshTank(m);
+          const p = sim.players[0];
+          const s = sim.structures.find(st => st.id === mic.id);
+          const cx = s.x + s.w * 0.5, cy = s.y + s.h * 0.5;
+          const before = medalCount(sim, 'medal_miclus', cx, cy);
+          destroyBy(sim, p, s, cx, cy, method);
+          const crushGot = method === 'crush' && (p.medalsCollected || 0) > 0;
+          const dropped = medalCount(sim, 'medal_miclus', cx, cy) - before + (crushGot ? 1 : 0);
+          sim.damageStructure(s, 999, 0, cx, cy);
+          sim.explodeGround(cx, cy, 120, 400, 0, '#fb923c');
+          const repeat = medalCount(sim, 'medal_miclus', cx, cy) - before + (crushGot ? 1 : 0);
+          const guest = new OutpostSim(m);
+          guest.reset(m, 'tank', [{ slot: 0, vehicle: 'tank', name: 'P1' }, { slot: 1, vehicle: 'heli', name: 'P2' }]);
+          guest.applySnapshot(JSON.parse(JSON.stringify(sim.getSnapshot())));
+          const guestSees = crushGot ? (guest.score === sim.score && sim.score > 0) : medalCount(guest, 'medal_miclus', cx, cy) >= 1;
+          const collected = crushGot || tryCollect(sim, p, 'medal_miclus', cx, cy);
+          const r = { method, destroyed: !!s.destroyed, dropped, repeat, guestSees, collected };
+          mres.miclusMethods.push(r);
+          if (!(r.destroyed && dropped === 1 && repeat === 1 && guestSees && collected)) out.failures.push(Object.assign({ mission: m + 1, type: 'medal_miclus' }, r));
+        }
+        out.missions['M' + (m + 1)] = mres;
+      }
+      return out;
+    });
+    assert(crateRes.failures.length === 0, 'Medal crate drop regression: ' + JSON.stringify(crateRes.failures));
+    pass('v0.4.0 QA P1 Medal Crates Drop Medal (bullets / crush / mortar / explosion, Miclus M1-M3, no double-spawn, guest snapshot, collectible)',
+      JSON.stringify(Object.fromEntries(Object.entries(crateRes.missions).map(([k, v]) => [k, {
+        crates: v.crates,
+        cases: v.cases.map(c => c.type + '/' + c.method + ':' + (c.after - c.before) + (c.collected ? '/got' : '/miss') + (c.guestSees ? '/guest' : '/noguest')),
+        miclus: v.miclusMethods.map(r => r.method + ':' + r.dropped + (r.collected ? '/got' : '/miss') + (r.guestSees ? '/guest' : '/noguest')),
+      }]))));
+
+    // 29. v0.4.0 QA P2: Ricochet SFX throttled to the 0.35 s popup cadence under sustained front-armor hits
+    const ricoRes = await page.evaluate(() => {
+      window.OUTPOST.selectVehicle('tank'); window.OUTPOST.startGame('solo', 0);
+      const sim = window.OUTPOST.sim;
+      const p = sim.players[0];
+      p.x = sim.centerX; p.y = sim.startY - 250;
+      p.hullAngle = -Math.PI / 2;
+      sim.enemies.length = 0;
+      sim.events = [];
+      let hits = 0, sfx = 0, popups = 0;
+      const origAddPopup = sim.addPopup;
+      sim.addPopup = function (x, y, text) { if (text === 'RICOCHET!') popups++; return origAddPopup.apply(this, arguments); };
+      for (let f = 0; f < 60; f++) {
+        p.invuln = 0; p.alive = true; p.hp = p.maxHp; p.shield = 0;
+        sim.damagePlayer(p, 4, p.x, p.y - 120); // front hit every frame (60 hits / 1 s)
+        hits++;
+        sim.step(1 / 60);
+        for (const ev of sim.events) if (ev.type === 'sfx' && ev.data === 'ricochet') sfx++;
+        sim.events = [];
+      }
+      return { hits, sfx, popups };
+    });
+    assert(ricoRes.hits === 60 && ricoRes.sfx === ricoRes.popups && ricoRes.sfx >= 2 && ricoRes.sfx <= 4,
+      'Ricochet SFX throttle failed: ' + JSON.stringify(ricoRes));
+    pass('v0.4.0 QA P2 Ricochet SFX Throttled To 0.35 s Popup Cadence', JSON.stringify(ricoRes));
+
     assert(errors.length === 0, 'Console/Page errors: ' + errors.join('; '));
     pass('Zero Console & Page Errors', 'clean run');
 

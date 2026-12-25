@@ -17,12 +17,12 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
   const rng = makeRng(seed);
 
   const worldW = mission.worldW || 2200;
-  const worldH = mission.worldH || 10800;
+  const worldH = mission.worldH || 18400;
   const CX = Math.round(worldW * 0.5);
   const startY = mission.startY || (worldH - 300);
   const extractY = mission.extractY || 260;
-  const bossTriggerY = mission.bossTriggerY || 1380;
-  const bossY = mission.bossY || 560;
+  const bossTriggerY = mission.bossTriggerY || 1580;
+  const bossY = mission.bossY || 620;
 
   // 3-lane corridor bounds
   const spineHalf = worldW >= 2400 ? 420 : 380;
@@ -31,7 +31,7 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
     center: { x0: CX - spineHalf, x1: CX + spineHalf, cx: CX },
     east:   { x0: CX + spineHalf, x1: worldW, cx: Math.round((CX + spineHalf + worldW) * 0.5) },
   };
-  const westX = lanes.west.cx;
+  const westX = missionIdx === 0 ? 520 : lanes.west.cx; // M1 west seawall dock road sits east of x=0..420 ocean strip
   const eastX = lanes.east.cx;
 
   const structures = [];
@@ -40,6 +40,8 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
   const roads = [];
   const concreteZones = [];
   const waterZones = [];
+  const railBridges = [];
+  const railTracks = [];
   const trees = [];
   const searchlights = [];
   const encounters = [];
@@ -64,6 +66,8 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
       fallDir: null,
       gap: null,
       protected: false,
+      breachable: false,
+      destructible: true,
       isTower: false,
       roofAlpha: 1,
       breaches: [],
@@ -77,6 +81,8 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
     }, s);
     obj.maxHp = obj.hp;
     if (s.protected === undefined) obj.protected = (obj.kind === 'drive_through');
+    if (s.breachable === undefined) obj.breachable = (obj.kind === 'drive_through');
+    if (s.destructible === undefined) obj.destructible = true;
     if (s.isTower === undefined) obj.isTower = (obj.sub === 'radar' || obj.sub === 'guard_tower');
     structures.push(obj);
     return obj;
@@ -98,9 +104,11 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
     return addStruct({
       kind: 'drive_through',
       sub,
+      breachable: true,
+      destructible: true,
       x, y, w, h,
       extH: 26,
-      hp: 440,
+      hp: 420,
       dropTier: 2,
       label: label || 'DRIVE-THRU HANGAR',
       interiorProps: props,
@@ -197,6 +205,96 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
     }, opts || {}));
   }
 
+  // Modular wave builder for staggered arcade density (130-220 enemies/mission)
+  function addWavePack(triggerY, yBase, specList, opts = null) {
+    const out = [];
+    let idx = 0;
+    for (const sp of specList) {
+      const form = sp.form || 'line';
+      const cnt = sp.count || 1;
+      const baseDelay = sp.delay || 0;
+      const xCenter = sp.x != null ? sp.x : CX;
+      const yOff = sp.y != null ? sp.y : yBase;
+      for (let i = 0; i < cnt; i++) {
+        let ex = xCenter;
+        let ey = yOff;
+        if (form === 'v_squad') {
+          const k = i - (cnt - 1) * 0.5;
+          ex = xCenter + k * 78;
+          ey = yOff - Math.abs(k) * 52;
+        } else if (form === 'strafe_line') {
+          const k = i - (cnt - 1) * 0.5;
+          ex = xCenter + k * 125;
+          ey = yOff;
+        } else if (form === 'column') {
+          ex = xCenter + ((i % 2 === 0) ? -38 : 38);
+          ey = yOff - i * 86;
+        } else if (form === 'cluster') {
+          const ang = (i / Math.max(1, cnt)) * Math.PI * 2;
+          ex = xCenter + Math.cos(ang) * 95;
+          ey = yOff + Math.sin(ang) * 65;
+        } else if (form === 'flank_pair') {
+          ex = (i % 2 === 0) ? Math.max(180, westX) : Math.min(worldW - 180, eastX);
+          ey = yOff - Math.floor(i / 2) * 90;
+        } else {
+          const k = i - (cnt - 1) * 0.5;
+          ex = xCenter + k * 90;
+          ey = yOff - (i % 2) * 45;
+        }
+        ex = Math.max(120, Math.min(worldW - 120, Math.round(ex)));
+        ey = Math.max(220, Math.min(worldH - 260, Math.round(ey)));
+        const delay = +(baseDelay + Math.floor(idx / 4) * 0.42 + (idx % 4) * 0.08).toFixed(2);
+        const isConvoySp = sp.type === 'convoy';
+        const entry = { type: sp.type, x: ex, y: ey, delay: isConvoySp ? 0 : delay, formation: form };
+        if (isConvoySp) {
+          entry.convoyRoute = 'north';
+          entry.convoyExitY = Math.max(400, ey - 1600);
+          entry.convoyDur = 18;
+        }
+        if (sp.waterZoneIdx != null) entry.waterZoneIdx = sp.waterZoneIdx;
+        if (sp.patrolDir != null) entry.patrolDir = sp.patrolDir;
+        out.push(entry);
+        idx++;
+      }
+    }
+    const encOpts = Object.assign({}, opts || {});
+    if (out.some(e => e.type === 'convoy')) encOpts.isConvoy = true;
+    addEncounter(triggerY, out, encOpts);
+  }
+
+  function addRailCrossing(y, mode = 'timed', dir = 1, speed = 260, triggerOffset = 760) {
+    const id = railBridges.length + 1;
+    const underpassX = eastX - 65;
+    const underpassW = 130;
+    railBridges.push({
+      id,
+      x: 0,
+      y: y - 60,
+      w: worldW,
+      h: 120,
+      stage: 0,
+      underpassX,
+      underpassW,
+      mode,
+    });
+    railTracks.push({
+      id,
+      bridgeId: id,
+      y,
+      x0: -980,
+      x1: worldW + 980,
+      dir,
+      speed,
+      mode, // 'timed' (M2 freight) | 'derail' (M3 siege)
+      triggerY: y + triggerOffset,
+      underpassX,
+      underpassW,
+      cars: ['loco', 'twin', 'flak', 'supply', 'heavy', 'caboose'],
+    });
+    roads.push({ x: 0, y: y - 48, w: worldW, h: 96, dir: 'h', isRail: true });
+    landmarks.push({ x: CX, y: y - 82, text: mode === 'derail' ? 'SIEGE RAIL VIADUCT — DERAIL TRAIN' : 'ARMORED FREIGHT LINE — WATCH SIGNALS', color: '#facc15' });
+  }
+
   function addHiddenMedal(x, y, type = 'medal_gold', inCrate = false) {
     if (inCrate) {
       addCrushable(x - 16, y - 16, 32, 32, 'crate', type);
@@ -206,467 +304,650 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
   }
 
   // ===== SHARED 3-LANE CORRIDOR SPINE & STAGING ZONES =====
-  // Continuous central vertical assault highway
   roads.push({ x: CX - 80, y: 180, w: 160, h: worldH - 340, dir: 'v' });
-  // Flank service roads (West & East lanes)
   roads.push({ x: westX - 42, y: 900, w: 84, h: worldH - 1300, dir: 'v' });
   roads.push({ x: eastX - 42, y: 900, w: 84, h: worldH - 1300, dir: 'v' });
 
-  // Start Base (south) & North Boss/Extraction Plaza
+  // Start Base (south) & North Boss/Extraction Plaza (widened for bigger v0.5.0 bosses)
   concreteZones.push({ x: CX - 280, y: startY - 180, w: 560, h: 320, border: '#22c55e' });
-  concreteZones.push({ x: CX - 560, y: 160, w: 1120, h: 820, border: mission.accent });
+  concreteZones.push({ x: CX - 640, y: 140, w: 1280, h: 940, border: mission.accent });
 
   // =========================================================================
-  // MISSION 1: BLACKWATER LANDING (2200 x 10800, 6 Sectors)
+  // MISSION 1: BLACKWATER LANDING (2200 x 18400, 8 Sectors, West Coastal Ships)
   // =========================================================================
   if (missionIdx === 0) {
-    sectors.push(
-      { id: 1, name: 'COASTAL BEACHHEAD',    y0: 9000, y1: 10800, tempo: 'L-M', banner: 'SECTOR 1: COASTAL BEACHHEAD' },
-      { id: 2, name: 'RIVER DELTA CROSSING', y0: 7200, y1: 9000,  tempo: 'M',   banner: 'SECTOR 2: RIVER DELTA CROSSING' },
-      { id: 3, name: 'SUPPLY DEPOT & CONVOY',y0: 5400, y1: 7200,  tempo: 'M-H', banner: 'SECTOR 3: SUPPLY DEPOT — CONVOY ROUTE' },
-      { id: 4, name: 'HARBOR BASIN ARENA',   y0: 3600, y1: 5400,  tempo: 'P',   banner: 'SECTOR 4: HARBOR BASIN — MINI-BOSS' },
-      { id: 5, name: 'TWIN-BRIDGE GAUNTLET', y0: 1800, y1: 3600,  tempo: 'H',   banner: 'SECTOR 5: TWIN-BRIDGE CANAL GAUNTLET' },
-      { id: 6, name: 'COMMAND RADAR CLIMAX', y0: 0,    y1: 1800,  tempo: 'P',   banner: 'SECTOR 6: HARBOR COMMAND RADAR' }
-    );
-
-    // Cross-corridor roads at sector boundaries
-    for (const ry of [9000, 7200, 5400, 3600, 1800]) {
-      roads.push({ x: 180, y: ry - 43, w: worldW - 360, h: 86, dir: 'h' });
+    const secH = 2300;
+    const secNames = [
+      ['COASTAL BEACHHEAD',     'L-M', 'SECTOR 1: COASTAL BEACHHEAD'],
+      ['SEAWALL ROAD',          'M',   'SECTOR 2: SEAWALL ROAD — COASTAL PATROLS'],
+      ['HARBOR DOCKS',          'M-H', 'SECTOR 3: HARBOR DOCKS — GUNBOAT ASSAULT'],
+      ['RIVER DELTA CROSSING',  'M',   'SECTOR 4: RIVER DELTA CROSSING'],
+      ['SUPPLY DEPOT & CONVOY', 'M-H', 'SECTOR 5: SUPPLY DEPOT — CONVOY ROUTE'],
+      ['HARBOR BASIN ARENA',    'P',   'SECTOR 6: HARBOR BASIN — MINI-BOSS'],
+      ['BREAKWATER GAUNTLET',   'H',   'SECTOR 7: BREAKWATER — COASTAL FRIGATE'],
+      ['HARBOR COMMAND CLIMAX', 'P',   'SECTOR 8: HARBOR COMMAND — BOSS ARENA'],
+    ];
+    for (let i = 0; i < secNames.length; i++) {
+      const y1 = worldH - i * secH;
+      const y0 = y1 - secH;
+      sectors.push({ id: i + 1, name: secNames[i][0], y0, y1, tempo: secNames[i][1], banner: secNames[i][2] });
+      if (y0 > 0) roads.push({ x: 440, y: y0 - 43, w: worldW - 620, h: 86, dir: 'h' });
     }
 
-    // Drop Zone + 4 Mid-Mission Checkpoints/Swap Pads + Extraction
-    pads.push({ id: 1, x: CX, y: 10500, r: 62, name: 'DROP ZONE PAD', isExtract: false });
-    pads.push({ id: 2, x: CX, y: 7350,  r: 56, name: 'CHECKPOINT ALPHA', isExtract: false });
-    pads.push({ id: 3, x: CX, y: 5550,  r: 56, name: 'CHECKPOINT BRAVO', isExtract: false });
-    pads.push({ id: 4, x: CX, y: 3750,  r: 56, name: 'CHECKPOINT CHARLIE', isExtract: false });
-    pads.push({ id: 5, x: CX, y: 1950,  r: 56, name: 'CHECKPOINT DELTA', isExtract: false });
-    pads.push({ id: 6, x: CX, y: 260,   r: 68, name: 'EXTRACTION PAD', isExtract: true });
+    // 9 Pads (Drop + 7 Supply/Checkpoint Swap Pads + Extract), max gap <= 2500 px
+    pads.push({ id: 'p_drop', x: CX, y: startY, r: 70, type: 'swap', label: 'DROP ZONE / SUPPLY' });
+    pads.push({ id: 'p_cp1',  x: CX, y: 15800,  r: 68, type: 'swap', label: 'SUPPLY PAD 1' });
+    pads.push({ id: 'p_cp2',  x: CX, y: 13400,  r: 68, type: 'swap', label: 'SUPPLY PAD 2' });
+    pads.push({ id: 'p_cp3',  x: CX, y: 11000,  r: 68, type: 'swap', label: 'SUPPLY PAD 3' });
+    pads.push({ id: 'p_cp4',  x: CX, y: 8600,   r: 68, type: 'swap', label: 'SUPPLY PAD 4' });
+    pads.push({ id: 'p_cp5',  x: CX, y: 6350,   r: 68, type: 'swap', label: 'SUPPLY PAD 5' });
+    pads.push({ id: 'p_cp6',  x: CX, y: 4400,   r: 68, type: 'swap', label: 'SUPPLY PAD 6' });
+    pads.push({ id: 'p_cp7',  x: CX, y: 2050,   r: 68, type: 'swap', label: 'PRE-BOSS SUPPLY PAD' });
+    pads.push({ id: 'p_ext',  x: CX, y: extractY, r: 76, type: 'extract', label: 'EXTRACT LZ' });
 
-    // Water zones (explicit spine: true on central bridges)
-    waterZones.push({ x: 0, y: worldH - 150, w: worldW, h: 150, bridges: [], surfSouth: true });
-    // Sector 2: River Delta Crossing
+    // West-Flank Coastal Ocean Strips (x: 0..420 across Sectors 2-3 and Sector 7)
+    // waterZone index 0: Sectors 2-3 coastal strip (y 11500..16100)
     waterZones.push({
-      x: 0, y: 8040, w: worldW, h: 140,
+      x: 0, y: 11500, w: 420, h: 4600, isCoast: true,
       bridges: [
-        { x: westX - 65, w: 130, spine: false },
-        { x: CX - 80,    w: 160, spine: true },
-        { x: eastX - 65, w: 130, spine: false },
+        // Optional dock piers extending into water (not required routes)
+        { x: 260, w: 160, y: 14600, h: 80, spine: false, isPier: true },
+        { x: 260, w: 160, y: 12600, h: 80, spine: false, isPier: true },
       ],
     });
-    // Sector 5: Twin-Bridge Canal Gauntlet (2 canals)
+    // waterZone index 1: Sector 7 Breakwater ocean strip (y 2300..4600)
     waterZones.push({
-      x: 0, y: 3060, w: worldW, h: 120,
+      x: 0, y: 2300, w: 420, h: 2300, isCoast: true,
       bridges: [
-        { x: westX - 65, w: 130, spine: false },
-        { x: CX - 80,    w: 160, spine: true },
-        { x: eastX - 65, w: 130, spine: false },
-      ],
-    });
-    waterZones.push({
-      x: 0, y: 2220, w: worldW, h: 120,
-      bridges: [
-        { x: westX - 65, w: 130, spine: false },
-        { x: CX - 80,    w: 160, spine: true },
-        { x: eastX - 65, w: 130, spine: false },
+        { x: 260, w: 160, y: 3450, h: 80, spine: false, isPier: true },
       ],
     });
 
-    landmarks.push(
-      { name: 'BLACKWATER BEACHHEAD', x: CX, y: 10180 },
-      { name: 'WEST BOAT SHED',       x: westX, y: 9540 },
-      { name: 'RIVER DELTA BRIDGES',  x: CX, y: 7960 },
-      { name: 'EAST CONVOY HIGHWAY',  x: eastX, y: 6350 },
-      { name: 'HARBOR BASIN ARENA',   x: CX, y: 4500 },
-      { name: 'TWIN CANAL GAUNTLET',  x: CX, y: 2660 },
-      { name: 'HARBOR COMMAND',       x: CX, y: 680 }
-    );
+    // Horizontal River Delta & Breakwater Canals (all have indestructible spine bridge + destructible flank bridges)
+    waterZones.push({
+      x: 0, y: 10050, w: worldW, h: 210,
+      bridges: [
+        { x: westX - 65, w: 130, spine: false },
+        { x: CX - 105,   w: 210, spine: true },
+        { x: eastX - 65, w: 130, spine: false },
+      ],
+    });
+    waterZones.push({
+      x: 420, y: 3850, w: worldW - 420, h: 190,
+      bridges: [
+        { x: westX - 55, w: 110, spine: false },
+        { x: CX - 105,   w: 210, spine: true },
+        { x: eastX - 65, w: 130, spine: false },
+      ],
+    });
+    waterZones.push({
+      x: 420, y: 2750, w: worldW - 420, h: 190,
+      bridges: [
+        { x: westX - 55, w: 110, spine: false },
+        { x: CX - 105,   w: 210, spine: true },
+        { x: eastX - 65, w: 130, spine: false },
+      ],
+    });
 
-    // Sector 1: Beachhead barricades & Drive-Thru Boat Hangars W/E
-    addCrushable(CX - 180, 10140, 66, 22, 'sandbag');
-    addCrushable(CX - 100, 10140, 66, 22, 'sandbag');
-    addCrushable(CX + 34,  10140, 66, 22, 'sandbag');
-    addCrushable(CX + 114, 10140, 66, 22, 'sandbag');
-    addCrushable(CX - 160, 10050, 32, 32, 'crate');
-    addCrushable(CX + 128, 10050, 32, 32, 'crate');
-    addExplosive(CX - 40, 10030, 'barrel');
-    addExplosive(CX + 16, 10030, 'barrel');
-    addDriveThrough(westX - 130, 9620, 260, 155, 'BOAT HANGAR W', 'hangar');
-    addDriveThrough(eastX - 130, 9620, 260, 155, 'BOAT HANGAR E', 'hangar');
-    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX - 220, y: 9640, w: 68, h: 68, hp: 185, label: 'BEACH TOWER' });
-    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX + 152, y: 9640, w: 68, h: 68, hp: 185, label: 'BEACH TOWER' });
-    addHiddenMedal(160, 9460, 'medal_gold', true);
-    addHiddenMedal(worldW - 160, 9320, 'medal_gold', false);
+    // Sector 1 (16100-18400): Coastal Beachhead
+    landmarks.push({ x: CX, y: 17650, text: 'SECTOR 1: COASTAL BEACHHEAD', color: '#38bdf8' });
+    addDriveThrough(westX - 110, 17150, 220, 140, 'BOAT HANGAR W', 'hangar');
+    addDriveThrough(eastX - 110, 17150, 220, 140, 'BOAT HANGAR E', 'hangar');
+    addWallRow(CX - 260, 16850, 3, true);
+    addWallRow(CX + 20,  16850, 3, true);
+    addCrushable(CX - 140, 17450, 48, 22, 'sandbags');
+    addCrushable(CX + 92,  17450, 48, 22, 'sandbags');
+    addExplosive(CX - 210, 17320, 'barrel');
+    addExplosive(CX + 185, 17320, 'barrel');
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX - 340, y: 16500, w: 56, h: 56, extH: 38, hp: 165, isTower: true, label: 'WATCH TOWER' });
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX + 284, y: 16500, w: 56, h: 56, extH: 38, hp: 165, isTower: true, label: 'WATCH TOWER' });
+    addHiddenMedal(eastX + 190, 17600, 'medal_gold', true);
+    addTreeCluster(220, 17400, 14, 150);
+    addTreeCluster(worldW - 220, 16700, 12, 140);
 
-    // Sector 2: River Delta Crossing
-    addWallRow(CX - 340, 8620, 3, true, 76, 26, 155);
-    addWallRow(CX + 105, 8620, 3, true, 76, 26, 155);
-    addStruct({ kind: 'solid', sub: 'barracks', x: westX - 160, y: 8420, w: 150, h: 96, hp: 230, label: 'SHORE BARRACKS' });
-    addStruct({ kind: 'solid', sub: 'barracks', x: eastX + 10,  y: 8420, w: 150, h: 96, hp: 230, label: 'COASTAL DEPOT' });
-    addExplosive(CX - 250, 8520, 'barrel');
-    addExplosive(CX + 220, 8520, 'barrel');
-    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX - 260, y: 7680, w: 68, h: 68, hp: 195, label: 'DELTA TOWER W' });
-    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX + 192, y: 7680, w: 68, h: 68, hp: 195, label: 'DELTA TOWER E' });
-    addHiddenMedal(170, 7740, 'medal_blue', true);
+    // Sector 2 (13800-16100): Seawall Road
+    landmarks.push({ x: CX, y: 15200, text: 'SECTOR 2: SEAWALL ROAD — GUNBOAT PASS', color: '#38bdf8' });
+    addStruct({ kind: 'solid', sub: 'barracks', x: westX + 120, y: 14900, w: 120, h: 80, hp: 210, label: 'SEAWALL GARRISON' });
+    addStruct({ kind: 'solid', sub: 'depot',    x: eastX - 90,  y: 14650, w: 130, h: 90, hp: 230, label: 'COASTAL DEPOT' });
+    addExplosive(eastX + 80, 14700, 'silo', 'silo');
+    addExplosive(eastX + 80, 14820, 'barrel');
+    addWallRow(CX - 220, 14250, 4, true);
+    addHiddenMedal(330, 14630, 'medal_gold', false); // on pier 1
 
-    // Sector 3: Supply Depot & East Flank Convoy Ambush
-    addDriveThrough(westX - 135, 6560, 270, 160, 'DEPOT SHED W', 'warehouse');
-    addStruct({ kind: 'solid', sub: 'factory', tag: 'factory', x: CX - 280, y: 6180, w: 165, h: 120, hp: 340, dropTier: 2, label: 'SUPPLY GARAGE' });
-    addExplosive(CX + 130, 6220, 'silo', 'silo');
-    addExplosive(CX + 220, 6220, 'silo', 'silo');
-    addExplosive(eastX - 110, 6680, 'barrel');
-    addExplosive(eastX - 74,  6680, 'barrel');
-    addCrushable(CX - 180, 6780, 62, 18, 'fence');
-    addCrushable(CX + 118, 6780, 62, 18, 'fence');
-    addHiddenMedal(worldW - 150, 6080, 'medal_blue', false);
+    // Sector 3 (11500-13800): Harbor Docks (Set-piece A1)
+    landmarks.push({ x: CX, y: 12900, text: 'SECTOR 3: HARBOR DOCKS — GUNBOAT ASSAULT', color: '#38bdf8' });
+    addDriveThrough(eastX - 110, 12550, 220, 145, 'DOCK WAREHOUSE', 'warehouse');
+    addStruct({ kind: 'solid', sub: 'radar', x: westX + 110, y: 12450, w: 72, h: 72, extH: 40, hp: 220, tag: 'radar', isTower: true, label: 'HARBOR RADAR' });
+    addExplosive(CX - 240, 12250, 'silo', 'silo');
+    addExplosive(CX + 210, 12250, 'silo', 'silo');
+    addCrushable(westX + 90, 12800, 42, 42, 'crate');
+    addHiddenMedal(eastX + 180, 12100, 'medal_blue', true);
 
-    // Sector 4: Harbor Basin Mini-Boss Arena
-    concreteZones.push({ x: CX - 480, y: 4060, w: 960, h: 920, border: '#0284c7' });
-    addStruct({ kind: 'solid', sub: 'radar', tag: 'radar', x: westX - 60, y: 4520, w: 112, h: 112, hp: 260, dropTier: 2, label: 'BASIN RADAR W' });
-    addStruct({ kind: 'solid', sub: 'radar', tag: 'radar', x: eastX - 52, y: 4520, w: 112, h: 112, hp: 260, dropTier: 2, label: 'BASIN RADAR E' });
-    addExplosive(CX - 340, 4340, 'barrel');
-    addExplosive(CX + 314, 4340, 'barrel');
-    addHiddenMedal(160, 4360, 'medal_miclus', true);
+    // Sector 4 (9200-11500): River Delta Crossing
+    landmarks.push({ x: CX, y: 10550, text: 'SECTOR 4: RIVER DELTA CROSSING', color: '#38bdf8' });
+    addWallRow(CX - 280, 9650, 3, true);
+    addWallRow(CX + 40,  9650, 3, true);
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: westX - 90, y: 9700, w: 56, h: 56, extH: 38, hp: 165, isTower: true });
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: eastX + 50, y: 9700, w: 56, h: 56, extH: 38, hp: 165, isTower: true });
+    addTreeCluster(260, 9550, 14, 150);
+    addTreeCluster(worldW - 240, 10600, 14, 150);
 
-    // Sector 5: Twin-Bridge Canal Gauntlet
-    addDriveThrough(westX - 130, 2600, 260, 155, 'DOCK GARAGE W', 'garage');
-    addDriveThrough(eastX - 130, 2600, 260, 155, 'DOCK GARAGE E', 'garage');
-    addWallRow(CX - 340, 2720, 3, true, 78, 26, 170);
-    addWallRow(CX + 102, 2720, 3, true, 78, 26, 170);
-    addExplosive(CX - 200, 2660, 'silo', 'silo');
-    addExplosive(CX + 134, 2660, 'silo', 'silo');
-    addHiddenMedal(worldW - 160, 2460, 'medal_gold', true);
+    // Sector 5 (6900-9200): Supply Depot & Convoy
+    landmarks.push({ x: CX, y: 8100, text: 'SECTOR 5: SUPPLY DEPOT — EAST CONVOY', color: '#facc15' });
+    addDriveThrough(westX - 80, 7950, 210, 140, 'MOTOR POOL W', 'warehouse');
+    addExplosive(CX - 230, 7650, 'silo', 'silo');
+    addExplosive(CX - 135, 7650, 'silo', 'silo');
+    addExplosive(CX + 180, 7650, 'silo', 'silo');
+    addExplosive(eastX + 110, 7800, 'silo', 'silo');
+    addStruct({ kind: 'solid', sub: 'factory', x: westX - 90, y: 7300, w: 140, h: 100, hp: 280, tag: 'factory', label: 'MUNITIONS PLANT' });
+    addHiddenMedal(westX - 180, 7450, 'medal_miclus', true);
 
-    // Sector 6: Command Radar Climax
-    addStruct({ kind: 'solid', sub: 'radar', tag: 'radar', x: eastX - 60, y: 1240, w: 116, h: 116, hp: 280, dropTier: 2, label: 'HARBOR RADAR' });
-    addWallRow(CX - 340, 1080, 3, true, 78, 26, 175);
-    addWallRow(CX + 102, 1080, 3, true, 78, 26, 175);
-    addStruct({ kind: 'solid', sub: 'hq', tag: 'hq', x: CX - 420, y: 560, w: 155, h: 115, hp: 380, dropTier: 3, label: 'HARBOR BUNKER' });
-    addStruct({ kind: 'solid', sub: 'barracks', x: CX + 265, y: 560, w: 145, h: 105, hp: 300, dropTier: 2, label: 'AIR CONTROL' });
-    addExplosive(CX - 210, 640, 'silo', 'silo');
-    addExplosive(CX + 144, 640, 'silo', 'silo');
+    // Sector 6 (4600-6900): Harbor Basin Mini-Boss Arena
+    concreteZones.push({ x: CX - 420, y: 5000, w: 840, h: 1100, border: '#0284c7' });
+    landmarks.push({ x: CX, y: 5900, text: 'SECTOR 6: HARBOR BASIN — AMPHIBIOUS GUNBOAT', color: '#38bdf8' });
+    addExplosive(CX - 340, 5650, 'barrel');
+    addExplosive(CX + 315, 5650, 'barrel');
+    addWallRow(CX - 350, 5150, 2, true);
+    addWallRow(CX + 190, 5150, 2, true);
 
-    // Coastal pine clusters along outer flanks
-    for (const ty of [10100, 8800, 7000, 5100, 3400, 1500]) {
-      addTreeCluster(150, ty, 7, 90);
-      addTreeCluster(worldW - 150, ty - 40, 7, 90);
-    }
+    // Sector 7 (2300-4600): Breakwater Gauntlet (Set-piece A2: Coastal Frigate)
+    landmarks.push({ x: CX, y: 4250, text: 'SECTOR 7: BREAKWATER — COASTAL FRIGATE', color: '#38bdf8' });
+    addDriveThrough(eastX - 110, 3220, 220, 140, 'CANAL BUNKER E', 'hangar');
+    addStruct({ kind: 'solid', sub: 'barracks', x: westX + 100, y: 3250, w: 120, h: 85, hp: 240, label: 'BREAKWATER POST' });
+    addExplosive(CX - 230, 3300, 'silo', 'silo');
+    addExplosive(CX + 190, 3300, 'silo', 'silo');
+    addHiddenMedal(eastX + 170, 3100, 'medal_gold', true);
 
-    // Encounters across 6 sectors
-    addEncounter(10200, [
-      { type: 'jeep', x: CX - 180, y: 9780 }, { type: 'jeep', x: CX + 180, y: 9780 },
-      { type: 'aa', x: westX, y: 9420 }, { type: 'aa', x: eastX, y: 9420 },
+    // Sector 8 (0-2300): Harbor Command Boss Arena
+    landmarks.push({ x: CX, y: 1220, text: 'SECTOR 8: HARBOR COMMAND — GUNSHIP ARENA', color: '#e11d48' });
+    addStruct({ kind: 'solid', sub: 'radar', x: CX - 490, y: 980, w: 68, h: 68, extH: 40, hp: 230, tag: 'radar', isTower: true, label: 'COMMAND RADAR W' });
+    addStruct({ kind: 'solid', sub: 'radar', x: CX + 422, y: 980, w: 68, h: 68, extH: 40, hp: 230, tag: 'radar', isTower: true, label: 'COMMAND RADAR E' });
+    addExplosive(CX - 430, 1260, 'barrel');
+    addExplosive(CX + 405, 1260, 'barrel');
+    addTreeCluster(200, 1600, 10, 130);
+    addTreeCluster(worldW - 200, 1600, 10, 130);
+
+    // M1 Encounters (~142 enemies total across 8 sectors incl. 7 coastal ships)
+    addWavePack(17900, 17300, [
+      { type: 'jeep', count: 4, form: 'column', x: CX },
+      { type: 'aa', count: 2, form: 'flank_pair', y: 17000 },
+      { type: 'jeep', count: 4, form: 'strafe_line', x: eastX, y: 16850, delay: 0.6 },
+      { type: 'tank', count: 2, form: 'line', x: CX, y: 16600, delay: 1.0 },
     ]);
-    addEncounter(8850, [
-      { type: 'tank', x: CX - 180, y: 8380 }, { type: 'tank', x: CX + 180, y: 8380 },
-      { type: 'bunker', x: westX, y: 7860 }, { type: 'bunker', x: eastX, y: 7860 },
-      { type: 'gunship', x: CX, y: 7780 },
+    addWavePack(16550, 15950, [
+      { type: 'gunship', count: 5, form: 'v_squad', x: CX, y: 15750 },
+      { type: 'jeep', count: 4, form: 'column', x: westX + 120, y: 15550, delay: 0.5 },
+      { type: 'aa', count: 3, form: 'cluster', x: eastX, y: 15300, delay: 0.8 },
     ]);
-    // Sector 3 Timed Convoy Ambush (3 trucks running north on East Flank)
-    addEncounter(7120, [
-      { type: 'convoy', x: eastX, y: 6960, convoyRoute: 'north', convoyExitY: 5440, convoyDur: 14 },
-      { type: 'convoy', x: eastX, y: 7060, convoyRoute: 'north', convoyExitY: 5440, convoyDur: 14 },
-      { type: 'convoy', x: eastX, y: 7160, convoyRoute: 'north', convoyExitY: 5440, convoyDur: 14 },
-      { type: 'jeep', x: eastX - 110, y: 6780 }, { type: 'tank', x: CX, y: 6420 },
-    ], { isConvoyAmbush: true, convoyBanner: 'CONVOY AMBUSH! INTERCEPT EAST FLANK TRUCKS!' });
-    // Sector 4 Mid-Mission Mini-Boss
-    addEncounter(5320, [
-      { type: 'miniboss_gunboat', x: CX, y: 4460 },
-      { type: 'aa', x: CX - 340, y: 4620 }, { type: 'aa', x: CX + 340, y: 4620 },
-    ], { isMiniBossEncounter: true, miniBossBanner: 'WARNING: AMPHIBIOUS GUNBOAT!' });
-    // Sector 5 Twin-Bridge Gauntlet
-    addEncounter(3550, [
-      { type: 'tank', x: CX - 160, y: 2880 }, { type: 'tank', x: CX + 160, y: 2880 },
-      { type: 'gunship', x: westX, y: 2680 }, { type: 'gunship', x: eastX, y: 2680 },
-      { type: 'bunker', x: CX - 260, y: 2080 }, { type: 'bunker', x: CX + 260, y: 2080 },
+    // Sector 2 Coastal Gunboat Pass + Seawall fight
+    addWavePack(15450, 14800, [
+      { type: 'gunboat_patrol', count: 2, form: 'column', x: 210, y: 14700, waterZoneIdx: 0, patrolDir: 1 },
+      { type: 'tank', count: 3, form: 'column', x: CX, y: 14650, delay: 0.4 },
+      { type: 'bunker', count: 2, form: 'flank_pair', y: 14350, delay: 0.8 },
+      { type: 'gunship', count: 4, form: 'strafe_line', x: CX, y: 14100, delay: 1.1 },
     ]);
-    // Sector 6 Command Approach
-    addEncounter(1820, [
-      { type: 'walker', x: CX - 220, y: 1380 }, { type: 'walker', x: CX + 220, y: 1380 },
-      { type: 'gunship', x: CX, y: 1180 },
+    // Sector 3 Set-piece A1: Harbor Docks Gunboats
+    addWavePack(13750, 13000, [
+      { type: 'gunboat_patrol', count: 2, form: 'column', x: 200, y: 13000, waterZoneIdx: 0, patrolDir: 1 },
+      { type: 'aa', count: 4, form: 'cluster', x: westX + 140, y: 12750, delay: 0.4 },
+      { type: 'tank', count: 3, form: 'line', x: eastX, y: 12600, delay: 0.7 },
+      { type: 'gunboat_patrol', count: 2, form: 'column', x: 210, y: 12050, waterZoneIdx: 0, patrolDir: -1, delay: 1.2 },
+      { type: 'gunship', count: 5, form: 'v_squad', x: CX, y: 12100, delay: 1.5 },
+    ]);
+    // Sector 4 River Delta
+    addWavePack(11450, 10700, [
+      { type: 'jeep', count: 5, form: 'column', x: CX, y: 10650 },
+      { type: 'tank', count: 3, form: 'line', x: CX, y: 10350, delay: 0.5 },
+      { type: 'bunker', count: 3, form: 'line', x: CX, y: 9750, delay: 0.8 },
+      { type: 'gunship', count: 5, form: 'strafe_line', x: CX, y: 9600, delay: 1.2 },
+      { type: 'walker', count: 2, form: 'flank_pair', y: 9450, delay: 1.6 },
+    ]);
+    // Sector 5 Supply Depot + East Flank Convoy Ambush
+    addWavePack(9150, 8400, [
+      { type: 'convoy', count: 3, form: 'column', x: eastX, y: 8300 },
+      { type: 'jeep', count: 5, form: 'column', x: eastX, y: 8050, delay: 0.4 },
+      { type: 'tank', count: 4, form: 'line', x: CX, y: 7800, delay: 0.7 },
+      { type: 'aa', count: 4, form: 'cluster', x: westX + 120, y: 7550, delay: 1.0 },
+      { type: 'gunship', count: 5, form: 'v_squad', x: CX, y: 7300, delay: 1.3 },
+    ], { isConvoy: true });
+    // Sector 6 Mini-Boss: Amphibious Gunboat + Escorts
+    addWavePack(6700, 5650, [
+      { type: 'miniboss_gunboat', count: 1, form: 'line', x: CX, y: 5500 },
+      { type: 'jeep', count: 4, form: 'flank_pair', y: 5800, delay: 0.5 },
+      { type: 'aa', count: 3, form: 'line', x: CX, y: 5250, delay: 0.9 },
+      { type: 'gunship', count: 4, form: 'strafe_line', x: CX, y: 5150, delay: 1.4 },
+    ], { isMiniBoss: true });
+    // Sector 7 Set-piece A2: Coastal Frigate + Breakwater Gauntlet
+    addWavePack(4550, 3800, [
+      { type: 'gunboat_heavy', count: 1, form: 'line', x: 210, y: 3500, waterZoneIdx: 1, patrolDir: 1 },
+      { type: 'gunboat_patrol', count: 2, form: 'column', x: 180, y: 3950, waterZoneIdx: 1, patrolDir: -1, delay: 0.5 },
+      { type: 'tank', count: 4, form: 'line', x: CX, y: 3600, delay: 0.6 },
+      { type: 'walker', count: 3, form: 'line', x: eastX, y: 3350, delay: 1.0 },
+      { type: 'bunker', count: 3, form: 'cluster', x: CX, y: 3100, delay: 1.3 },
+      { type: 'gunship', count: 6, form: 'v_squad', x: CX, y: 2850, delay: 1.6 },
+    ]);
+    // Sector 8 Pre-Boss Escort Screen
+    addWavePack(2450, 1850, [
+      { type: 'tank', count: 4, form: 'line', x: CX, y: 1800 },
+      { type: 'aa', count: 4, form: 'flank_pair', y: 1650, delay: 0.4 },
+      { type: 'gunship', count: 5, form: 'strafe_line', x: CX, y: 1500, delay: 0.9 },
+      { type: 'walker', count: 2, form: 'flank_pair', y: 1380, delay: 1.2 },
     ]);
   }
 
   // =========================================================================
-  // MISSION 2: SCORCHED REFINERY (2200 x 12000, 6 Sectors)
+  // MISSION 2: SCORCHED REFINERY (2200 x 21200, 9 Sectors, Armored Freight Train)
   // =========================================================================
   else if (missionIdx === 1) {
-    sectors.push(
-      { id: 1, name: 'OUTER PERIMETER',      y0: 10000, y1: 12000, tempo: 'L-M', banner: 'SECTOR 1: OUTER PERIMETER BREACH' },
-      { id: 2, name: 'PIPELINE SILO CANYON', y0: 8000,  y1: 10000, tempo: 'M-H', banner: 'SECTOR 2: PIPELINE & SILO CANYON' },
-      { id: 3, name: 'CONVOY HIGHWAY',       y0: 6000,  y1: 8000,  tempo: 'H',   banner: 'SECTOR 3: ARMORED CONVOY HIGHWAY' },
-      { id: 4, name: 'PROVING YARD ARENA',   y0: 4000,  y1: 6000,  tempo: 'P',   banner: 'SECTOR 4: PROVING YARD — MINI-BOSS' },
-      { id: 5, name: 'DOUBLE-WALL KILLBOX',  y0: 2000,  y1: 4000,  tempo: 'H',   banner: 'SECTOR 5: DOUBLE-WALL KILLBOX' },
-      { id: 6, name: 'REFINERY CORE',        y0: 0,     y1: 2000,  tempo: 'P',   banner: 'SECTOR 6: REFINERY CORE BOSS' }
-    );
-
-    for (const ry of [10000, 8000, 7000, 6000, 4000, 2000]) {
-      roads.push({ x: 160, y: ry - 43, w: worldW - 320, h: 86, dir: 'h' });
+    const secBounds = [
+      [18900, 21200, 'OUTER PERIMETER',      'L-M', 'SECTOR 1: OUTER PERIMETER'],
+      [16600, 18900, 'PIPELINE RUN',         'M',   'SECTOR 2: PIPELINE RUN'],
+      [14300, 16600, 'SILO CANYON',          'M-H', 'SECTOR 3: SILO CANYON — FUEL CHAINS'],
+      [12000, 14300, 'FREIGHT LINE',         'H',   'SECTOR 4: FREIGHT LINE — ARMORED TRAIN'],
+      [9700,  12000, 'CONVOY HIGHWAY',       'H',   'SECTOR 5: CONVOY HIGHWAY'],
+      [7400,  9700,  'COOLING CANAL',        'M',   'SECTOR 6: COOLING CANAL'],
+      [5100,  7400,  'PROVING YARD',         'P',   'SECTOR 7: PROVING YARD — MINI-BOSS'],
+      [2400,  5100,  'DOUBLE-WALL KILLBOX',  'H',   'SECTOR 8: DOUBLE-WALL KILLBOX'],
+      [0,     2400,  'REFINERY CORE',        'P',   'SECTOR 9: REFINERY CORE — BOSS ARENA'],
+    ];
+    for (let i = 0; i < secBounds.length; i++) {
+      const [y0, y1, name, tempo, banner] = secBounds[i];
+      sectors.push({ id: i + 1, name, y0, y1, tempo, banner });
+      if (y0 > 0) roads.push({ x: 180, y: y0 - 43, w: worldW - 360, h: 86, dir: 'h' });
     }
 
-    pads.push({ id: 1, x: CX, y: 11700, r: 62, name: 'DROP ZONE PAD', isExtract: false });
-    pads.push({ id: 2, x: CX, y: 8150,  r: 56, name: 'CHECKPOINT ALPHA', isExtract: false });
-    pads.push({ id: 3, x: CX, y: 6150,  r: 56, name: 'CHECKPOINT BRAVO', isExtract: false });
-    pads.push({ id: 4, x: CX, y: 4150,  r: 56, name: 'CHECKPOINT CHARLIE', isExtract: false });
-    pads.push({ id: 5, x: CX, y: 2150,  r: 56, name: 'CHECKPOINT DELTA', isExtract: false });
-    pads.push({ id: 6, x: CX, y: 260,   r: 68, name: 'EXTRACTION PAD', isExtract: true });
+    // 10 Pads (Drop + 8 Supply/Checkpoint Swap Pads + Extract), max gap <= 2550 px
+    pads.push({ id: 'p_drop', x: CX, y: startY, r: 70, type: 'swap', label: 'DROP ZONE / SUPPLY' });
+    pads.push({ id: 'p_cp1',  x: CX, y: 18500,  r: 68, type: 'swap', label: 'SUPPLY PAD 1' });
+    pads.push({ id: 'p_cp2',  x: CX, y: 16150,  r: 68, type: 'swap', label: 'SUPPLY PAD 2' });
+    pads.push({ id: 'p_cp3',  x: CX, y: 13850,  r: 68, type: 'swap', label: 'PRE-RAIL SUPPLY PAD' });
+    pads.push({ id: 'p_cp4',  x: CX, y: 11600,  r: 68, type: 'swap', label: 'SUPPLY PAD 4' });
+    pads.push({ id: 'p_cp5',  x: CX, y: 9200,   r: 68, type: 'swap', label: 'SUPPLY PAD 5' });
+    pads.push({ id: 'p_cp6',  x: CX, y: 6950,   r: 68, type: 'swap', label: 'SUPPLY PAD 6' });
+    pads.push({ id: 'p_cp7',  x: CX, y: 4650,   r: 68, type: 'swap', label: 'SUPPLY PAD 7' });
+    pads.push({ id: 'p_cp8',  x: CX, y: 2150,   r: 68, type: 'swap', label: 'PRE-BOSS SUPPLY PAD' });
+    pads.push({ id: 'p_ext',  x: CX, y: extractY, r: 76, type: 'extract', label: 'EXTRACT LZ' });
 
-    // Cooling canal at north end of Sector 3
+    // Cooling Canal Water Zone (Sector 6)
     waterZones.push({
-      x: 0, y: 6380, w: worldW, h: 120,
+      x: 0, y: 8450, w: worldW, h: 210,
       bridges: [
         { x: westX - 65, w: 130, spine: false },
-        { x: CX - 80,    w: 160, spine: true },
+        { x: CX - 105,   w: 210, spine: true },
         { x: eastX - 65, w: 130, spine: false },
       ],
     });
 
-    landmarks.push(
-      { name: 'PERIMETER BREACH',  x: CX, y: 11340 },
-      { name: 'SILO CANYON',       x: CX, y: 9000 },
-      { name: 'CONVOY HIGHWAY',    x: CX, y: 7000 },
-      { name: 'PROVING YARD',      x: CX, y: 4950 },
-      { name: 'DOUBLE-WALL BREACH',x: CX, y: 3100 },
-      { name: 'REFINERY CORE',     x: CX, y: 680 }
-    );
+    // Set-piece B1: Horizontal Freight Train Crossing at y = 13150 (Sector 4)
+    addRailCrossing(13150, 'timed', 1, 260, 720);
 
-    // Sector 1: Perimeter brick barricades & Pump House Drive-Thrus
-    addCrushable(CX - 170, 11300, 68, 22, 'brick');
-    addCrushable(CX - 90,  11300, 68, 22, 'brick');
-    addCrushable(CX + 22,  11300, 68, 22, 'brick');
-    addCrushable(CX + 102, 11300, 68, 22, 'brick');
-    addExplosive(CX - 36, 11220, 'barrel');
-    addExplosive(CX + 12, 11220, 'barrel');
-    addDriveThrough(westX - 135, 10680, 270, 160, 'PUMP HOUSE W', 'garage');
-    addDriveThrough(eastX - 135, 10680, 270, 160, 'PUMP HOUSE E', 'garage');
-    addHiddenMedal(160, 10480, 'medal_gold', true);
+    // Sector 1: Outer Perimeter
+    landmarks.push({ x: CX, y: 20200, text: 'SECTOR 1: OUTER PERIMETER', color: '#fb923c' });
+    addDriveThrough(westX - 110, 19800, 220, 145, 'PUMP HOUSE W', 'warehouse');
+    addDriveThrough(eastX - 110, 19800, 220, 145, 'PUMP HOUSE E', 'warehouse');
+    addWallRow(CX - 250, 19350, 3, true);
+    addWallRow(CX + 20,  19350, 3, true);
+    addExplosive(CX - 180, 19600, 'barrel');
+    addExplosive(CX + 155, 19600, 'barrel');
+    addHiddenMedal(westX - 170, 20050, 'medal_gold', true);
 
-    // Sector 2: Double wall chokepoint + Chain-Reaction Silo Canyon
-    addWallRow(CX - 320, 9680, 8, true, 78, 28, 175);
-    addDriveThrough(westX - 135, 9560, 270, 160, 'MOTOR POOL W', 'garage');
-    addDriveThrough(eastX - 135, 9560, 270, 160, 'MOTOR POOL E', 'garage');
-    for (let row = 0; row < 4; row++) {
-      const sy = 9220 - row * 124;
-      addExplosive(westX - 40, sy, 'silo', 'silo');
-      addExplosive(westX + 76, sy + 18, 'barrel');
-      addExplosive(CX - 260,   sy, 'silo', 'silo');
-      addExplosive(CX - 136,   sy + 18, 'barrel');
-      addExplosive(CX + 110,   sy + 18, 'barrel');
-      addExplosive(CX + 194,   sy, 'silo', 'silo');
-      addExplosive(eastX - 26, sy, 'silo', 'silo');
+    // Sector 2: Pipeline Run
+    landmarks.push({ x: CX, y: 17850, text: 'SECTOR 2: PIPELINE RUN', color: '#fb923c' });
+    addStruct({ kind: 'solid', sub: 'factory', x: westX - 80, y: 17550, w: 150, h: 100, hp: 270, tag: 'factory', label: 'PUMP STATION' });
+    addStruct({ kind: 'solid', sub: 'depot',   x: eastX - 70, y: 17550, w: 140, h: 95,  hp: 240, label: 'VALVE GARAGE' });
+    addExplosive(CX - 260, 17200, 'silo', 'silo');
+    addExplosive(CX - 165, 17200, 'silo', 'silo');
+    addExplosive(CX - 260, 17090, 'silo', 'silo');
+    addExplosive(CX - 165, 17090, 'silo', 'silo');
+    addExplosive(CX + 170, 17200, 'silo', 'silo');
+    addTreeCluster(200, 18000, 10, 130);
+    addTreeCluster(worldW - 200, 17100, 10, 130);
+
+    // Sector 3: Silo Canyon (8 tightly linked silos for chain-reaction fuse queue)
+    landmarks.push({ x: CX, y: 15800, text: 'SECTOR 3: SILO CANYON — CHAIN BLAST', color: '#fb923c' });
+    for (let i = 0; i < 4; i++) {
+      addExplosive(CX - 255 + i * 95, 15250, 'silo', 'silo');
+      addExplosive(CX - 255 + i * 95, 15080, 'silo', 'silo');
     }
-    addHiddenMedal(worldW - 150, 8680, 'medal_blue', false);
+    addExplosive(westX - 40, 15450, 'silo', 'silo');
+    addExplosive(eastX + 20, 15450, 'silo', 'silo');
+    addDriveThrough(eastX - 110, 14650, 220, 140, 'REFINERY BAY E', 'warehouse');
+    addHiddenMedal(westX - 160, 14850, 'medal_blue', true);
 
-    // Sector 3: Armored Convoy Highway Ambush
-    addStruct({ kind: 'solid', sub: 'factory', tag: 'factory', x: westX - 80, y: 7420, w: 165, h: 120, hp: 350, dropTier: 2, label: 'HIGHWAY DEPOT W' });
-    addStruct({ kind: 'solid', sub: 'factory', tag: 'factory', x: eastX - 85, y: 7420, w: 165, h: 120, hp: 350, dropTier: 2, label: 'HIGHWAY DEPOT E' });
-    addExplosive(CX - 220, 7220, 'barrel');
-    addExplosive(CX + 194, 7220, 'barrel');
-    addHiddenMedal(160, 6760, 'medal_blue', true);
+    // Sector 4: Freight Line (north/south of rail bridge y=13150)
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX - 340, y: 13450, w: 56, h: 56, extH: 38, hp: 180, isTower: true, label: 'SIGNAL TOWER W' });
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX + 284, y: 13450, w: 56, h: 56, extH: 38, hp: 180, isTower: true, label: 'SIGNAL TOWER E' });
+    addWallRow(CX - 260, 12650, 3, true);
+    addWallRow(CX + 20,  12650, 3, true);
 
-    // Sector 4: Proving Yard Mini-Boss Arena
-    concreteZones.push({ x: CX - 500, y: 4460, w: 1000, h: 960, border: '#ea580c' });
-    addDriveThrough(westX - 130, 5620, 260, 155, 'PROVING HANGAR W', 'hangar');
-    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX - 340, y: 4920, w: 68, h: 68, hp: 200, label: 'YARD TOWER W' });
-    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX + 272, y: 4920, w: 68, h: 68, hp: 200, label: 'YARD TOWER E' });
-    addHiddenMedal(worldW - 160, 4880, 'medal_miclus', true);
+    // Sector 5: Convoy Highway
+    landmarks.push({ x: CX, y: 11000, text: 'SECTOR 5: CONVOY HIGHWAY', color: '#facc15' });
+    addDriveThrough(westX - 110, 10550, 220, 140, 'TRUCK STOP W', 'warehouse');
+    addExplosive(eastX + 80, 10750, 'silo', 'silo');
+    addExplosive(eastX + 80, 10600, 'silo', 'silo');
+    addHiddenMedal(eastX + 190, 10300, 'medal_miclus', true);
 
-    // Sector 5: Double-Wall Killbox with Flank Tunnels
-    addWallRow(CX - 320, 3420, 8, true, 78, 28, 195);
-    addWallRow(CX - 320, 2760, 8, true, 78, 28, 195);
-    addDriveThrough(westX - 135, 3020, 270, 165, 'FLANK TUNNEL W', 'warehouse');
-    addDriveThrough(eastX - 135, 3020, 270, 165, 'FLANK TUNNEL E', 'warehouse');
-    for (const bx of [CX - 120, CX - 40, CX + 40, CX + 120]) {
-      addExplosive(bx, 3100, 'barrel');
-    }
-    addHiddenMedal(160, 2600, 'medal_gold', false);
+    // Sector 6: Cooling Canal
+    landmarks.push({ x: CX, y: 8900, text: 'SECTOR 6: COOLING CANAL', color: '#fb923c' });
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: westX - 95, y: 8050, w: 56, h: 56, extH: 38, hp: 175, isTower: true });
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: eastX + 55, y: 8050, w: 56, h: 56, extH: 38, hp: 175, isTower: true });
 
-    // Sector 6: Refinery Core Boss
-    addStruct({ kind: 'solid', sub: 'hq', tag: 'hq', x: CX - 420, y: 640, w: 165, h: 120, hp: 410, dropTier: 3, label: 'REFINERY CORE W' });
-    addStruct({ kind: 'solid', sub: 'hq', tag: 'hq', x: CX + 255, y: 640, w: 165, h: 120, hp: 410, dropTier: 3, label: 'REFINERY CORE E' });
-    addExplosive(CX - 220, 920, 'silo', 'silo');
-    addExplosive(CX + 154, 920, 'silo', 'silo');
+    // Sector 7: Proving Yard Mini-Boss Arena
+    concreteZones.push({ x: CX - 440, y: 5400, w: 880, h: 1200, border: '#ea580c' });
+    landmarks.push({ x: CX, y: 6450, text: 'SECTOR 7: PROVING YARD — SIEGE CRAWLER', color: '#fb923c' });
+    addExplosive(CX - 340, 6100, 'barrel');
+    addExplosive(CX + 315, 6100, 'barrel');
 
-    for (const ty of [11100, 9000, 6800, 4600, 2500]) {
-      addTreeCluster(130, ty, 5, 70);
-      addTreeCluster(worldW - 130, ty, 5, 70);
-    }
+    // Sector 8: Double-Wall Killbox
+    landmarks.push({ x: CX, y: 4600, text: 'SECTOR 8: DOUBLE-WALL KILLBOX', color: '#fb923c' });
+    addWallRow(CX - 320, 4150, 4, true, 78, 28, 200);
+    addWallRow(CX + 20,  4150, 4, true, 78, 28, 200);
+    addWallRow(CX - 320, 3450, 4, true, 78, 28, 210);
+    addWallRow(CX + 20,  3450, 4, true, 78, 28, 210);
+    addDriveThrough(westX - 110, 3700, 220, 140, 'FLANK TUNNEL W', 'hangar');
+    addDriveThrough(eastX - 110, 3700, 220, 140, 'FLANK TUNNEL E', 'hangar');
+    addExplosive(CX - 220, 3750, 'silo', 'silo');
+    addExplosive(CX + 180, 3750, 'silo', 'silo');
+    addTreeCluster(200, 3100, 12, 130);
+    addTreeCluster(worldW - 200, 3100, 12, 130);
 
-    // Encounters
-    addEncounter(11400, [
-      { type: 'jeep', x: CX - 200, y: 10940 }, { type: 'jeep', x: CX + 200, y: 10940 },
-      { type: 'tank', x: CX, y: 10540 },
+    // Sector 9: Refinery Core Boss Arena
+    landmarks.push({ x: CX, y: 1280, text: 'SECTOR 9: REFINERY CORE — SIEGE GOLIATH', color: '#c2410c' });
+    addExplosive(CX - 460, 1180, 'silo', 'silo');
+    addExplosive(CX + 394, 1180, 'silo', 'silo');
+
+    // M2 Encounters (~174 enemies total across 9 sectors, plus 6-car Armored Freight Train)
+    addWavePack(20650, 20000, [
+      { type: 'jeep', count: 5, form: 'column', x: CX },
+      { type: 'aa', count: 3, form: 'line', x: CX, y: 19650, delay: 0.5 },
+      { type: 'tank', count: 3, form: 'line', x: westX, y: 19400, delay: 0.9 },
+      { type: 'gunship', count: 4, form: 'v_squad', x: CX, y: 19200, delay: 1.3 },
     ]);
-    addEncounter(9780, [
-      { type: 'tank', x: CX - 220, y: 9120 }, { type: 'tank', x: CX + 220, y: 9120 },
-      { type: 'bunker', x: westX, y: 8680 }, { type: 'bunker', x: eastX, y: 8680 },
+    addWavePack(18700, 18050, [
+      { type: 'jeep', count: 6, form: 'column', x: eastX, y: 17950 },
+      { type: 'tank', count: 4, form: 'line', x: CX, y: 17650, delay: 0.5 },
+      { type: 'bunker', count: 3, form: 'cluster', x: westX, y: 17400, delay: 0.9 },
+      { type: 'gunship', count: 5, form: 'strafe_line', x: CX, y: 17150, delay: 1.3 },
     ]);
-    // Sector 3 Timed Armored Convoy Highway Ambush (West -> East)
-    addEncounter(7860, [
-      { type: 'convoy', x: 220, y: 7000, convoyRoute: 'cross', convoyExitX: worldW - 90, convoyDur: 15 },
-      { type: 'convoy', x: 340, y: 7000, convoyRoute: 'cross', convoyExitX: worldW - 90, convoyDur: 15 },
-      { type: 'convoy', x: 460, y: 7000, convoyRoute: 'cross', convoyExitX: worldW - 90, convoyDur: 15 },
-      { type: 'tank', x: 560, y: 6930 }, { type: 'tank', x: 180, y: 7070 },
-    ], { isConvoyAmbush: true, convoyBanner: 'CONVOY HIGHWAY! INTERCEPT ARMORED COLUMN!' });
-    // Sector 4 Mid-Mission Mini-Boss
-    addEncounter(5920, [
-      { type: 'miniboss_crawler', x: CX, y: 4920 },
-      { type: 'bunker', x: CX - 340, y: 5120 }, { type: 'bunker', x: CX + 340, y: 5120 },
-    ], { isMiniBossEncounter: true, miniBossBanner: 'WARNING: HEAVY SIEGE CRAWLER!' });
-    // Sector 5 Double-Wall Killbox
-    addEncounter(3920, [
-      { type: 'walker', x: CX - 220, y: 3180 }, { type: 'walker', x: CX + 220, y: 3180 },
-      { type: 'gunship', x: westX, y: 2920 }, { type: 'gunship', x: eastX, y: 2920 },
+    addWavePack(16500, 15800, [
+      { type: 'tank', count: 4, form: 'line', x: CX, y: 15650 },
+      { type: 'walker', count: 3, form: 'line', x: eastX, y: 15350, delay: 0.5 },
+      { type: 'aa', count: 4, form: 'flank_pair', y: 15100, delay: 0.9 },
+      { type: 'jeep', count: 6, form: 'column', x: westX, y: 14850, delay: 1.2 },
+      { type: 'gunship', count: 5, form: 'v_squad', x: CX, y: 14650, delay: 1.5 },
     ]);
-    // Sector 6 Core Approach
-    addEncounter(1980, [
-      { type: 'tank', x: CX - 240, y: 1500 }, { type: 'tank', x: CX + 240, y: 1500 },
-      { type: 'walker', x: CX, y: 1260 },
+    // Sector 4 Freight Line Escorts (Train spawns automatically from railTracks)
+    addWavePack(14100, 13450, [
+      { type: 'aa', count: 4, form: 'flank_pair', y: 13450 },
+      { type: 'tank', count: 4, form: 'line', x: CX, y: 12800, delay: 0.7 },
+      { type: 'gunship', count: 5, form: 'strafe_line', x: CX, y: 12550, delay: 1.2 },
+      { type: 'walker', count: 3, form: 'line', x: CX, y: 12300, delay: 1.6 },
+    ]);
+    // Sector 5 Convoy Highway
+    addWavePack(11900, 11100, [
+      { type: 'convoy', count: 4, form: 'column', x: CX, y: 11000 },
+      { type: 'jeep', count: 6, form: 'flank_pair', y: 10750, delay: 0.4 },
+      { type: 'tank', count: 4, form: 'line', x: eastX, y: 10450, delay: 0.8 },
+      { type: 'gunship', count: 6, form: 'v_squad', x: CX, y: 10150, delay: 1.2 },
+    ], { isConvoy: true });
+    // Sector 6 Cooling Canal
+    addWavePack(9600, 8900, [
+      { type: 'tank', count: 4, form: 'line', x: CX, y: 8800 },
+      { type: 'bunker', count: 4, form: 'flank_pair', y: 8200, delay: 0.5 },
+      { type: 'walker', count: 3, form: 'line', x: westX, y: 7950, delay: 0.9 },
+      { type: 'gunship', count: 5, form: 'strafe_line', x: CX, y: 7750, delay: 1.3 },
+    ]);
+    // Sector 7 Mini-Boss: Heavy Siege Crawler
+    addWavePack(7250, 6100, [
+      { type: 'miniboss_crawler', count: 1, form: 'line', x: CX, y: 5950 },
+      { type: 'tank', count: 3, form: 'line', x: CX, y: 6350, delay: 0.5 },
+      { type: 'aa', count: 4, form: 'flank_pair', y: 5750, delay: 0.9 },
+      { type: 'gunship', count: 5, form: 'v_squad', x: CX, y: 5600, delay: 1.4 },
+    ], { isMiniBoss: true });
+    // Sector 8 Double-Wall Killbox (2 dense waves)
+    addWavePack(5000, 4350, [
+      { type: 'walker', count: 4, form: 'line', x: CX, y: 4280 },
+      { type: 'bunker', count: 4, form: 'flank_pair', y: 4000, delay: 0.5 },
+      { type: 'tank', count: 5, form: 'column', x: westX, y: 3800, delay: 0.9 },
+      { type: 'gunship', count: 6, form: 'strafe_line', x: CX, y: 3650, delay: 1.3 },
+    ]);
+    addWavePack(3550, 2950, [
+      { type: 'walker', count: 4, form: 'line', x: eastX, y: 2950 },
+      { type: 'tank', count: 5, form: 'line', x: CX, y: 2750, delay: 0.5 },
+      { type: 'aa', count: 4, form: 'flank_pair', y: 2600, delay: 0.9 },
+      { type: 'gunship', count: 6, form: 'v_squad', x: CX, y: 2480, delay: 1.3 },
+    ]);
+    // Sector 9 Pre-Boss Screen
+    addWavePack(2350, 1820, [
+      { type: 'tank', count: 4, form: 'line', x: CX, y: 1780 },
+      { type: 'walker', count: 3, form: 'line', x: CX, y: 1580, delay: 0.6 },
+      { type: 'gunship', count: 5, form: 'strafe_line', x: CX, y: 1450, delay: 1.0 },
     ]);
   }
 
   // =========================================================================
-  // MISSION 3: IRON CITADEL (2400 x 12800, 6 Sectors)
+  // MISSION 3: IRON CITADEL (2400 x 23600, 10 Sectors, Siege Train + Blackout)
   // =========================================================================
   else {
-    sectors.push(
-      { id: 1, name: 'OUTER TRENCH LINE',    y0: 10700, y1: 12800, tempo: 'L-M', banner: 'SECTOR 1: OUTER TRENCH & BARRICADES' },
-      { id: 2, name: 'SEARCHLIGHT KILLBOX',  y0: 8600,  y1: 10700, tempo: 'M-H', banner: 'SECTOR 2: SEARCHLIGHT KILLBOX' },
-      { id: 3, name: 'MOAT & FLANK BRIDGES', y0: 6500,  y1: 8600,  tempo: 'H',   banner: 'SECTOR 3: CITADEL MOAT & CONVOY' },
-      { id: 4, name: 'INNER YARD ARENA',     y0: 4400,  y1: 6500,  tempo: 'P',   banner: 'SECTOR 4: INNER YARD — TWIN MECHS' },
-      { id: 5, name: 'INNER BASTION',        y0: 2200,  y1: 4400,  tempo: 'H',   banner: 'SECTOR 5: INNER BASTION GAUNTLET' },
-      { id: 6, name: 'CITADEL CORE',         y0: 0,     y1: 2200,  tempo: 'P',   banner: 'SECTOR 6: CITADEL CORE — DREADNOUGHT' }
-    );
-
-    for (const ry of [10700, 8600, 6500, 4400, 2200]) {
-      roads.push({ x: 160, y: ry - 43, w: worldW - 320, h: 86, dir: 'h' });
+    const secH = 2360;
+    const secNames = [
+      ['OUTER TRENCH LINE',    'L-M', 'SECTOR 1: OUTER TRENCH LINE'],
+      ['SEARCHLIGHT KILLBOX',  'M-H', 'SECTOR 2: SEARCHLIGHT KILLBOX'],
+      ['FORWARD DEPOT',        'M',   'SECTOR 3: FORWARD DEPOT'],
+      ['SIEGE RAIL VIADUCT',   'H',   'SECTOR 4: SIEGE RAIL VIADUCT — DERAIL TRAIN'],
+      ['CITADEL MOAT',         'H',   'SECTOR 5: CITADEL MOAT — WEST CONVOY'],
+      ['BARRACKS QUARTER',     'M-H', 'SECTOR 6: BARRACKS QUARTER'],
+      ['INNER YARD',           'P',   'SECTOR 7: INNER YARD — TWIN HEAVY MECHS'],
+      ['INNER BASTION',        'H',   'SECTOR 8: INNER BASTION'],
+      ['CITADEL APPROACH',     'H',   'SECTOR 9: CITADEL APPROACH — SUPPLY LINE'],
+      ['CITADEL CORE',         'P',   'SECTOR 10: CITADEL CORE — DREADNOUGHT'],
+    ];
+    for (let i = 0; i < secNames.length; i++) {
+      const y1 = worldH - i * secH;
+      const y0 = y1 - secH;
+      sectors.push({ id: i + 1, name: secNames[i][0], y0, y1, tempo: secNames[i][1], banner: secNames[i][2] });
+      if (y0 > 0) roads.push({ x: 180, y: y0 - 43, w: worldW - 360, h: 86, dir: 'h' });
     }
 
-    pads.push({ id: 1, x: CX, y: 12500, r: 62, name: 'DROP ZONE PAD', isExtract: false });
-    pads.push({ id: 2, x: CX, y: 8750,  r: 56, name: 'CHECKPOINT ALPHA', isExtract: false });
-    pads.push({ id: 3, x: CX, y: 6650,  r: 56, name: 'CHECKPOINT BRAVO', isExtract: false });
-    pads.push({ id: 4, x: CX, y: 4550,  r: 56, name: 'CHECKPOINT CHARLIE', isExtract: false });
-    pads.push({ id: 5, x: CX, y: 2350,  r: 56, name: 'CHECKPOINT DELTA', isExtract: false });
-    pads.push({ id: 6, x: CX, y: 260,   r: 68, name: 'EXTRACTION PAD', isExtract: true });
+    // 11 Pads (Drop + 9 Supply/Checkpoint Swap Pads + Extract), max gap <= 2550 px
+    pads.push({ id: 'p_drop', x: CX, y: startY, r: 70, type: 'swap', label: 'DROP ZONE / SUPPLY' });
+    pads.push({ id: 'p_cp1',  x: CX, y: 20900,  r: 68, type: 'swap', label: 'SUPPLY PAD 1' });
+    pads.push({ id: 'p_cp2',  x: CX, y: 18450,  r: 68, type: 'swap', label: 'SUPPLY PAD 2' });
+    pads.push({ id: 'p_cp3',  x: CX, y: 16050,  r: 68, type: 'swap', label: 'PRE-VIADUCT SUPPLY' });
+    pads.push({ id: 'p_cp4',  x: CX, y: 13750,  r: 68, type: 'swap', label: 'SUPPLY PAD 4' });
+    pads.push({ id: 'p_cp5',  x: CX, y: 11300,  r: 68, type: 'swap', label: 'SUPPLY PAD 5' });
+    pads.push({ id: 'p_cp6',  x: CX, y: 8850,   r: 68, type: 'swap', label: 'SUPPLY PAD 6' });
+    pads.push({ id: 'p_cp7',  x: CX, y: 6550,   r: 68, type: 'swap', label: 'SUPPLY PAD 7' });
+    pads.push({ id: 'p_cp8',  x: CX, y: 4200,   r: 68, type: 'swap', label: 'SUPPLY PAD 8' });
+    pads.push({ id: 'p_cp9',  x: CX, y: 2150,   r: 68, type: 'swap', label: 'PRE-BOSS SUPPLY PAD' });
+    pads.push({ id: 'p_ext',  x: CX, y: extractY, r: 76, type: 'extract', label: 'EXTRACT LZ' });
 
-    // Sector 3: Citadel Moat
+    // Citadel Moat Water Zone (Sector 5)
     waterZones.push({
-      x: 0, y: 7440, w: worldW, h: 140,
+      x: 0, y: 12900, w: worldW, h: 220,
       bridges: [
         { x: westX - 65, w: 130, spine: false },
-        { x: CX - 80,    w: 160, spine: true },
+        { x: CX - 110,   w: 220, spine: true },
         { x: eastX - 65, w: 130, spine: false },
       ],
     });
 
-    landmarks.push(
-      { name: 'OUTER TRENCH LINE', x: CX, y: 12100 },
-      { name: 'SEARCHLIGHT GRID',  x: CX, y: 9700 },
-      { name: 'CITADEL MOAT',      x: CX, y: 7360 },
-      { name: 'INNER YARD ARENA',  x: CX, y: 5400 },
-      { name: 'INNER BASTION',     x: CX, y: 3300 },
-      { name: 'CITADEL CORE',      x: CX, y: 680 }
-    );
+    // Set-piece B2: Siege Rail Viaduct (derailment encounter) at y = 15340
+    addRailCrossing(15340, 'derail', -1, 210, 740);
+    // Optional second timed Supply Train crossing in Sector 9 at y = 3540
+    addRailCrossing(3540, 'timed', 1, 280, 680);
 
-    // Sector 1: Trenches, sandbags, weapons bays W/E, SW/SE transformers
-    addCrushable(CX - 180, 12120, 66, 22, 'sandbag');
-    addCrushable(CX + 114, 12120, 66, 22, 'sandbag');
-    addWallRow(CX - 380, 11720, 3, true, 78, 28, 190);
-    addWallRow(CX + 142, 11720, 3, true, 78, 28, 190);
-    addDriveThrough(westX - 135, 11380, 270, 160, 'WEAPONS BAY W', 'hangar');
-    addDriveThrough(eastX - 135, 11380, 270, 160, 'WEAPONS BAY E', 'hangar');
-    addTransformer(CX - 320, 11060, 'SW TRANSFORMER');
-    addTransformer(CX + 266, 11060, 'SE TRANSFORMER');
+    // 5 Power Transformers + Sweeping Searchlights (preserves M3 blackout mechanic)
+    addTransformer(CX - 260, 22100, 'TRANSFORMER ALPHA');
+    addTransformer(CX + 220, 19850, 'TRANSFORMER BETA');
+    addTransformer(westX + 110, 17450, 'TRANSFORMER GAMMA');
+    addTransformer(CX - 280, 10550, 'TRANSFORMER DELTA');
+    addTransformer(CX + 260, 5650,  'TRANSFORMER OMEGA');
+
     searchlights.push(
-      { x: CX - 340, y: 11220, baseAngle: 0.5, sweepAmp: 0.8, speed: 0.85, range: 420, phase: 0.2 },
-      { x: CX + 340, y: 11220, baseAngle: 2.6, sweepAmp: 0.8, speed: 0.85, range: 420, phase: 1.8 }
+      { x: CX - 260, y: 22000, angle: 0.6,  sweep: 0.9, speed: 0.85, range: 430 },
+      { x: CX + 260, y: 19950, angle: 2.3,  sweep: 0.9, speed: 0.95, range: 440 },
+      { x: CX - 220, y: 19450, angle: 0.8,  sweep: 0.9, speed: 0.90, range: 430 },
+      { x: CX - 280, y: 10500, angle: 0.5,  sweep: 1.0, speed: 1.0,  range: 450 },
+      { x: CX + 280, y: 5600,  angle: 2.4,  sweep: 1.0, speed: 1.05, range: 460 },
+      { x: CX - 260, y: 3900,  angle: 0.7,  sweep: 1.0, speed: 1.10, range: 460 },
+      { x: CX + 260, y: 2600,  angle: 2.3,  sweep: 1.0, speed: 1.10, range: 460 }
     );
-    addHiddenMedal(170, 11100, 'medal_gold', true);
 
-    // Sector 2: Searchlight & Transformer Killbox
-    addStruct({ kind: 'solid', sub: 'radar', tag: 'radar', x: westX - 58, y: 9780, w: 116, h: 116, hp: 300, dropTier: 2, label: 'CITADEL RADAR W' });
-    addStruct({ kind: 'solid', sub: 'radar', tag: 'radar', x: eastX - 58, y: 9780, w: 116, h: 116, hp: 300, dropTier: 2, label: 'CITADEL RADAR E' });
-    addTransformer(CX - 280, 9380, 'GRID TRANSFORMER W');
-    addTransformer(CX + 226, 9380, 'GRID TRANSFORMER E');
-    searchlights.push(
-      { x: CX - 360, y: 9920, baseAngle: 0.4,  sweepAmp: 0.8, speed: 0.9, range: 430, phase: 0 },
-      { x: CX + 360, y: 9920, baseAngle: 2.7,  sweepAmp: 0.8, speed: 0.9, range: 430, phase: 1.6 },
-      { x: CX - 360, y: 9160, baseAngle: 0.6,  sweepAmp: 0.85, speed: 1.0, range: 440, phase: 0.7 },
-      { x: CX + 360, y: 9160, baseAngle: 2.5,  sweepAmp: 0.85, speed: 1.0, range: 440, phase: 2.3 }
-    );
-    addHiddenMedal(worldW - 170, 9420, 'medal_blue', false);
+    // Sector 1-3 structures
+    landmarks.push({ x: CX, y: 22600, text: 'SECTOR 1: OUTER TRENCH LINE', color: '#f43f5e' });
+    addDriveThrough(westX - 110, 22150, 220, 145, 'TRENCH BUNKER W', 'hangar');
+    addDriveThrough(eastX - 110, 22150, 220, 145, 'TRENCH BUNKER E', 'hangar');
+    addWallRow(CX - 280, 21650, 3, true);
+    addWallRow(CX + 40,  21650, 3, true);
+    addHiddenMedal(eastX + 190, 22350, 'medal_gold', true);
 
-    // Sector 3: Moat & Flank-Bridge Assault + Neon Hangars
-    addDriveThrough(westX - 135, 6920, 270, 160, 'NEON HANGAR W', 'hangar');
-    addDriveThrough(eastX - 135, 6920, 270, 160, 'NEON HANGAR E', 'hangar');
-    addExplosive(CX - 260, 7040, 'silo', 'silo');
-    addExplosive(CX + 194, 7040, 'silo', 'silo');
-    addHiddenMedal(170, 6820, 'medal_blue', true);
+    landmarks.push({ x: CX, y: 20200, text: 'SECTOR 2: SEARCHLIGHT KILLBOX', color: '#f43f5e' });
+    addStruct({ kind: 'solid', sub: 'radar', x: westX - 40, y: 19750, w: 72, h: 72, extH: 42, hp: 250, tag: 'radar', isTower: true, label: 'SENSOR TOWER' });
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: eastX + 40, y: 19750, w: 58, h: 58, extH: 40, hp: 200, isTower: true });
+    addExplosive(CX - 220, 19400, 'silo', 'silo');
+    addExplosive(CX + 180, 19400, 'silo', 'silo');
 
-    // Sector 4: Inner Yard Mini-Boss Arena (Twin Heavy Mechs)
-    concreteZones.push({ x: CX - 540, y: 4860, w: 1080, h: 1020, border: '#f43f5e' });
-    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX - 380, y: 5380, w: 68, h: 68, hp: 220, label: 'YARD TOWER W' });
-    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX + 312, y: 5380, w: 68, h: 68, hp: 220, label: 'YARD TOWER E' });
-    addHiddenMedal(worldW - 170, 5320, 'medal_miclus', true);
+    landmarks.push({ x: CX, y: 17800, text: 'SECTOR 3: FORWARD DEPOT', color: '#f43f5e' });
+    addDriveThrough(eastX - 110, 17350, 220, 145, 'ARMORY GARAGE E', 'warehouse');
+    addHiddenMedal(westX - 180, 17600, 'medal_blue', true);
 
-    // Sector 5: Inner Bastion Gauntlet
-    addDriveThrough(westX - 135, 3420, 270, 160, 'CITADEL ARMORY W', 'warehouse');
-    addDriveThrough(eastX - 135, 3420, 270, 160, 'CITADEL ARMORY E', 'warehouse');
-    addWallRow(CX - 340, 3180, 3, true, 78, 28, 210);
-    addWallRow(CX + 102, 3180, 3, true, 78, 28, 210);
-    addTransformer(CX - 280, 2840, 'BASTION TRANSFORMER');
-    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX - 360, y: 2680, w: 68, h: 68, hp: 220, label: 'BASTION TOWER W' });
-    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX + 292, y: 2680, w: 68, h: 68, hp: 220, label: 'BASTION TOWER E' });
-    searchlights.push(
-      { x: CX - 360, y: 3100, baseAngle: 0.5, sweepAmp: 0.8, speed: 1.1, range: 440, phase: 0.4 },
-      { x: CX + 360, y: 3100, baseAngle: 2.6, sweepAmp: 0.8, speed: 1.1, range: 440, phase: 2.0 }
-    );
-    addHiddenMedal(170, 2860, 'medal_gold', false);
+    // Sector 4-6 structures
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX - 380, y: 15650, w: 58, h: 58, extH: 40, hp: 210, isTower: true });
+    addStruct({ kind: 'solid', sub: 'guard_tower', x: CX + 322, y: 15650, w: 58, h: 58, extH: 40, hp: 210, isTower: true });
+    landmarks.push({ x: CX, y: 12450, text: 'SECTOR 5: CITADEL MOAT — WEST CONVOY', color: '#facc15' });
+    addWallRow(CX - 300, 12300, 3, true);
+    addWallRow(CX + 60,  12300, 3, true);
 
-    // Sector 6: Citadel Core Boss
-    addStruct({ kind: 'solid', sub: 'hq', tag: 'hq', x: CX - 460, y: 620, w: 170, h: 120, hp: 440, dropTier: 3, label: 'CITADEL CORE W' });
-    addStruct({ kind: 'solid', sub: 'hq', tag: 'hq', x: CX + 290, y: 620, w: 170, h: 120, hp: 440, dropTier: 3, label: 'CITADEL CORE E' });
-    addExplosive(CX - 220, 960, 'silo', 'silo');
-    addExplosive(CX + 154, 960, 'silo', 'silo');
+    landmarks.push({ x: CX, y: 10850, text: 'SECTOR 6: BARRACKS QUARTER', color: '#f43f5e' });
+    addStruct({ kind: 'solid', sub: 'barracks', x: westX - 80, y: 10450, w: 140, h: 95, hp: 280, label: 'CITADEL BARRACKS W' });
+    addStruct({ kind: 'solid', sub: 'barracks', x: eastX - 60, y: 10450, w: 140, h: 95, hp: 280, label: 'CITADEL BARRACKS E' });
+    addHiddenMedal(eastX + 190, 10200, 'medal_miclus', true);
 
-    for (const ty of [11800, 9600, 7200, 4800, 2600]) {
-      addTreeCluster(130, ty, 4, 65);
-      addTreeCluster(worldW - 130, ty, 4, 65);
-    }
+    // Sector 7: Inner Yard Mini-Boss Arena
+    concreteZones.push({ x: CX - 480, y: 7400, w: 960, h: 1250, border: '#dc2626' });
+    landmarks.push({ x: CX, y: 8400, text: 'SECTOR 7: INNER YARD — TWIN HEAVY MECHS', color: '#f43f5e' });
+    addExplosive(CX - 380, 8050, 'barrel');
+    addExplosive(CX + 355, 8050, 'barrel');
 
-    // Encounters
-    addEncounter(12200, [
-      { type: 'walker', x: CX - 200, y: 11600 }, { type: 'walker', x: CX + 200, y: 11600 },
-      { type: 'bunker', x: westX, y: 11260 }, { type: 'bunker', x: eastX, y: 11260 },
+    // Sector 8-9: Inner Bastion & Approach
+    landmarks.push({ x: CX, y: 6350, text: 'SECTOR 8: INNER BASTION', color: '#f43f5e' });
+    addWallRow(CX - 340, 5950, 4, true, 78, 28, 220);
+    addWallRow(CX + 20,  5950, 4, true, 78, 28, 220);
+    addDriveThrough(westX - 110, 5350, 220, 145, 'BASTION HANGAR W', 'hangar');
+    addDriveThrough(eastX - 110, 5350, 220, 145, 'BASTION HANGAR E', 'hangar');
+    addExplosive(CX - 230, 5400, 'silo', 'silo');
+    addExplosive(CX + 185, 5400, 'silo', 'silo');
+    addTreeCluster(220, 6600, 12, 130);
+    addTreeCluster(worldW - 220, 4400, 12, 130);
+
+    // Sector 10: Citadel Core Boss Arena
+    landmarks.push({ x: CX, y: 1320, text: 'SECTOR 10: CITADEL CORE — DREADNOUGHT', color: '#991b1b' });
+    addStruct({ kind: 'solid', sub: 'radar', x: CX - 530, y: 1050, w: 70, h: 70, extH: 42, hp: 260, tag: 'radar', isTower: true, label: 'CORE RADAR W' });
+    addStruct({ kind: 'solid', sub: 'radar', x: CX + 460, y: 1050, w: 70, h: 70, extH: 42, hp: 260, tag: 'radar', isTower: true, label: 'CORE RADAR E' });
+
+    // M3 Encounters (~206 enemies total across 10 sectors, plus 2x 6-car trains)
+    addWavePack(23050, 22400, [
+      { type: 'jeep', count: 5, form: 'column', x: CX },
+      { type: 'aa', count: 4, form: 'cluster', x: CX - 220, y: 22050, delay: 0.4 },
+      { type: 'tank', count: 4, form: 'line', x: CX, y: 21750, delay: 0.8 },
+      { type: 'gunship', count: 5, form: 'v_squad', x: CX, y: 21500, delay: 1.2 },
     ]);
-    addEncounter(10550, [
-      { type: 'tank', x: CX - 220, y: 9820 }, { type: 'tank', x: CX + 220, y: 9820 },
-      { type: 'gunship', x: CX, y: 9440 }, { type: 'aa', x: CX - 300, y: 9240 }, { type: 'aa', x: CX + 300, y: 9240 },
+    addWavePack(21100, 20350, [
+      { type: 'aa', count: 4, form: 'cluster', x: CX + 200, y: 19950 },
+      { type: 'bunker', count: 4, form: 'flank_pair', y: 19750, delay: 0.4 },
+      { type: 'walker', count: 4, form: 'line', x: CX, y: 19450, delay: 0.8 },
+      { type: 'gunship', count: 6, form: 'strafe_line', x: CX, y: 19150, delay: 1.2 },
     ]);
-    // Sector 3 Timed Convoy Ambush (3 trucks running SOUTH down West Flank)
-    addEncounter(8520, [
-      { type: 'convoy', x: westX, y: 6820, convoyRoute: 'south', convoyExitY: 8560, convoyDur: 14 },
-      { type: 'convoy', x: westX, y: 6720, convoyRoute: 'south', convoyExitY: 8560, convoyDur: 14 },
-      { type: 'convoy', x: westX, y: 6620, convoyRoute: 'south', convoyExitY: 8560, convoyDur: 14 },
-      { type: 'gunship', x: eastX, y: 7260 }, { type: 'walker', x: CX, y: 7160 },
-    ], { isConvoyAmbush: true, convoyBanner: 'INCOMING CONVOY! HEAD-ON WEST FLANK!' });
-    // Sector 4 Mid-Mission Mini-Boss (Twin Heavy Mechs)
-    addEncounter(6420, [
-      { type: 'miniboss_twinmech', x: CX - 220, y: 5340 },
-      { type: 'miniboss_twinmech', x: CX + 220, y: 5340 },
-    ], { isMiniBossEncounter: true, miniBossBanner: 'WARNING: TWIN HEAVY MECHS!' });
-    // Sector 5 Inner Bastion
-    addEncounter(4320, [
-      { type: 'walker', x: CX - 240, y: 3440 }, { type: 'walker', x: CX + 240, y: 3440 },
-      { type: 'tank', x: CX, y: 3080 }, { type: 'gunship', x: westX, y: 2880 }, { type: 'gunship', x: eastX, y: 2880 },
+    addWavePack(18700, 18000, [
+      { type: 'jeep', count: 6, form: 'column', x: eastX, y: 17850 },
+      { type: 'tank', count: 4, form: 'line', x: westX, y: 17550, delay: 0.5 },
+      { type: 'walker', count: 3, form: 'line', x: CX, y: 17200, delay: 0.9 },
+      { type: 'gunship', count: 5, form: 'v_squad', x: CX, y: 16900, delay: 1.3 },
     ]);
-    // Sector 6 Citadel Core Approach
-    addEncounter(2120, [
-      { type: 'walker', x: CX - 240, y: 1580 }, { type: 'walker', x: CX + 240, y: 1580 },
-      { type: 'gunship', x: CX - 200, y: 1320 }, { type: 'gunship', x: CX + 200, y: 1320 },
+    // Sector 4 Siege Rail Viaduct Escorts (Siege Train spawns from railTracks)
+    addWavePack(16250, 15700, [
+      { type: 'aa', count: 4, form: 'flank_pair', y: 15650 },
+      { type: 'tank', count: 4, form: 'line', x: CX, y: 14950, delay: 0.6 },
+      { type: 'walker', count: 4, form: 'line', x: CX, y: 14650, delay: 1.0 },
+      { type: 'gunship', count: 6, form: 'strafe_line', x: CX, y: 14400, delay: 1.4 },
+    ]);
+    // Sector 5 Citadel Moat + West Flank Convoy
+    addWavePack(14000, 13400, [
+      { type: 'convoy', count: 4, form: 'column', x: westX, y: 13350 },
+      { type: 'tank', count: 4, form: 'line', x: CX, y: 12650, delay: 0.4 },
+      { type: 'bunker', count: 4, form: 'flank_pair', y: 12400, delay: 0.8 },
+      { type: 'gunship', count: 6, form: 'v_squad', x: CX, y: 12100, delay: 1.2 },
+    ], { isConvoy: true });
+    // Sector 6 Barracks Quarter (turret cluster around Transformer Delta)
+    addWavePack(11650, 10900, [
+      { type: 'aa', count: 5, form: 'cluster', x: CX - 240, y: 10550 },
+      { type: 'bunker', count: 4, form: 'flank_pair', y: 10450, delay: 0.4 },
+      { type: 'walker', count: 4, form: 'line', x: CX, y: 10150, delay: 0.8 },
+      { type: 'tank', count: 5, form: 'column', x: eastX, y: 9850, delay: 1.2 },
+      { type: 'gunship', count: 5, form: 'strafe_line', x: CX, y: 9650, delay: 1.5 },
+    ]);
+    // Sector 7 Mini-Boss: Twin Heavy Mechs
+    addWavePack(9250, 8100, [
+      { type: 'miniboss_twinmech', count: 1, form: 'line', x: CX - 180, y: 7950 },
+      { type: 'miniboss_twinmech', count: 1, form: 'line', x: CX + 180, y: 7950 },
+      { type: 'aa', count: 4, form: 'flank_pair', y: 8250, delay: 0.5 },
+      { type: 'jeep', count: 5, form: 'column', x: CX, y: 7650, delay: 1.0 },
+      { type: 'gunship', count: 5, form: 'v_squad', x: CX, y: 7500, delay: 1.4 },
+    ], { isMiniBoss: true });
+    // Sector 8 Inner Bastion
+    addWavePack(6950, 6250, [
+      { type: 'walker', count: 5, form: 'line', x: CX, y: 6150 },
+      { type: 'bunker', count: 4, form: 'flank_pair', y: 5850, delay: 0.4 },
+      { type: 'tank', count: 5, form: 'line', x: westX, y: 5550, delay: 0.8 },
+      { type: 'aa', count: 4, form: 'cluster', x: CX + 240, y: 5600, delay: 1.1 },
+      { type: 'gunship', count: 6, form: 'strafe_line', x: CX, y: 5150, delay: 1.4 },
+    ]);
+    // Sector 9 Citadel Approach
+    addWavePack(4650, 4050, [
+      { type: 'walker', count: 5, form: 'line', x: CX, y: 3950 },
+      { type: 'tank', count: 5, form: 'line', x: eastX, y: 3250, delay: 0.5 },
+      { type: 'bunker', count: 4, form: 'flank_pair', y: 3000, delay: 0.9 },
+      { type: 'gunship', count: 6, form: 'v_squad', x: CX, y: 2750, delay: 1.3 },
+    ]);
+    // Sector 10 Pre-Boss Screen
+    addWavePack(2450, 1900, [
+      { type: 'walker', count: 4, form: 'line', x: CX, y: 1850 },
+      { type: 'tank', count: 4, form: 'line', x: CX, y: 1650, delay: 0.5 },
+      { type: 'aa', count: 4, form: 'flank_pair', y: 1520, delay: 0.9 },
+      { type: 'gunship', count: 6, form: 'strafe_line', x: CX, y: 1420, delay: 1.3 },
     ]);
   }
 
-  // Normalize bridges using explicit spine flag (fallback to CX check only if omitted)
+  // Ensure no structure overlaps any pad or boss spawn zone
+  for (let i = structures.length - 1; i >= 0; i--) {
+    const s = structures[i];
+    let bad = false;
+    for (const pd of pads) {
+      const cx = Math.max(s.x, Math.min(pd.x, s.x + s.w));
+      const cy = Math.max(s.y, Math.min(pd.y, s.y + s.h));
+      const dx = pd.x - cx, dy = pd.y - cy;
+      if (dx * dx + dy * dy < (pd.r + 36) * (pd.r + 36)) { bad = true; break; }
+    }
+    if (!bad) {
+      const bcx = Math.max(s.x, Math.min(CX, s.x + s.w));
+      const bcy = Math.max(s.y, Math.min(bossY, s.y + s.h));
+      const dx = CX - bcx, dy = bossY - bcy;
+      if (dx * dx + dy * dy < 220 * 220) bad = true;
+    }
+    if (bad) structures.splice(i, 1);
+  }
+
+  // Normalize pads with numeric id, name, label, and isExtract
+  for (let pi = 0; pi < pads.length; pi++) {
+    const pd = pads[pi];
+    pd.code = pd.id;
+    pd.id = pi + 1;
+    pd.name = pd.label || ('SUPPLY PAD ' + pi);
+    pd.isExtract = (pd.type === 'extract');
+  }
+
+  // Normalize bridges using explicit spine flag
   const bridges = [];
   let nextBridgeId = 1;
   for (let wi = 0; wi < waterZones.length; wi++) {
@@ -678,8 +959,8 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
       const hp = isSpine ? 99999 : (260 + missionIdx * 20);
       b.id = nextBridgeId++;
       b.waterIdx = wi;
-      b.y = wz.y;
-      b.h = wz.h;
+      if (b.y === undefined) b.y = wz.y;
+      if (b.h === undefined) b.h = wz.h;
       b.spine = isSpine;
       b.hp = hp;
       b.maxHp = hp;
@@ -730,6 +1011,8 @@ function generateMissionMap(missionIdx = 0, seedOverride = null) {
     concreteZones,
     waterZones,
     bridges,
+    railBridges,
+    railTracks,
     trees,
     searchlights,
     encounters,

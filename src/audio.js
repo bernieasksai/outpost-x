@@ -176,6 +176,37 @@ class SoundEngine {
       if (!this._canPlay('swap', 0.08)) return;
       this._osc('square', 330, 660, 0.12, 0.22 * vol, now);
       this._osc('square', 660, 880, 0.12, 0.22 * vol, now + 0.09);
+    } else if (type === 'train_horn') {
+      if (!this._canPlay('train_horn', 0.8)) return;
+      this._osc('sawtooth', 148, 144, 0.55, 0.28 * vol, now);
+      this._osc('sawtooth', 186, 182, 0.55, 0.22 * vol, now);
+      this._osc('triangle', 110, 108, 0.62, 0.20 * vol, now + 0.06);
+    } else if (type === 'boss_phase') {
+      if (!this._canPlay('boss_phase', 0.4)) return;
+      this._osc('sawtooth', 110, 42, 0.55, 0.42 * vol, now);
+      this._osc('triangle', 520, 880, 0.28, 0.24 * vol, now + 0.12);
+      this._noise(0.45, 420, 0.36 * vol, now);
+    } else if (type === 'plasma_beam') {
+      if (!this._canPlay('plasma_beam', 0.25)) return;
+      this._osc('sawtooth', 220, 460, 0.42, 0.26 * vol, now);
+      this._osc('sine', 660, 310, 0.46, 0.20 * vol, now + 0.04);
+      this._noise(0.35, 2400, 0.16 * vol, now);
+    } else if (type === 'super_aa') {
+      if (!this._canPlay('super_aa', 0.12)) return;
+      this._osc('sine', 880, 1420, 0.08, 0.18 * vol, now);
+      this._osc('sawtooth', 320, 740, 0.22, 0.24 * vol, now + 0.06);
+      this._noise(0.24, 1800, 0.18 * vol, now + 0.06);
+    } else if (type === 'casing_clink') {
+      if (!this._canPlay('casing_clink', 0.25)) return;
+      this._osc('triangle', 2400, 1450, 0.055, 0.10 * vol, now);
+    } else if (type === 'scrap_pickup') {
+      if (!this._canPlay('scrap_pickup', 0.045)) return;
+      this._osc('triangle', 820, 1240, 0.06, 0.16 * vol, now);
+    } else if (type === 'supply_upgrade') {
+      if (!this._canPlay('supply_upgrade', 0.15)) return;
+      this._osc('triangle', 440, 660, 0.10, 0.24 * vol, now);
+      this._osc('triangle', 660, 880, 0.11, 0.24 * vol, now + 0.08);
+      this._osc('triangle', 880, 1320, 0.16, 0.26 * vol, now + 0.16);
     }
   }
 

@@ -58,12 +58,12 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
       tag: document.getElementById('versionTag').textContent,
       proto: window.OUTPOST.net.simulateLoopbackHandshake({}).proto,
     }));
-    assert(meta.ver === '0.4.0', 'Expected v0.4.0, got ' + meta.ver);
-    assert(meta.proto === 4, 'Expected NET_PROTOCOL_VER 4, got ' + meta.proto);
+    assert(meta.ver === '0.5.0', 'Expected v0.5.0, got ' + meta.ver);
+    assert(meta.proto === 5, 'Expected NET_PROTOCOL_VER 5, got ' + meta.proto);
     assert(/^[0-9a-f]{8}$/.test(meta.build), 'Expected 8-char hex buildId, got ' + meta.build);
     assert(meta.scale === 'large', 'Expected default UI scale large');
     assert(meta.tag.includes(meta.build), 'Version tag missing buildId');
-    pass('Title, v0.4.0, Proto v4 & Build ID', 'v' + meta.ver + ' BUILD ' + meta.build + ' (proto ' + meta.proto + ')');
+    pass('Title, v0.5.0, Proto v5 & Build ID', 'v' + meta.ver + ' BUILD ' + meta.build + ' (proto ' + meta.proto + ')');
 
     // 2. All 3 Corridor Missions load cleanly & advance northward
     const missionChecks = await page.evaluate(() => {
@@ -353,10 +353,12 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
       const sim = window.OUTPOST.sim;
       const boss = sim.spawnStageBoss();
       const subCount = boss.subsystems.length;
-      // Destroy all 3 subsystems
+      // Destroy all 6 gun emplacements
       for (const sb of boss.subsystems) {
+        boss.phaseTransitionTimer = 0;
         sim.damageEnemy(boss, sb.maxHp + 10, 0, { subId: sb.id });
       }
+      boss.phaseTransitionTimer = 0;
       const allDown = boss.subsystems.every(sb => sb.destroyed);
       const ventOpen = boss.ventOpen;
       const hpBefore = boss.hp;
@@ -364,7 +366,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
       const ventDmg = Math.round(hpBefore - boss.hp);
       return { subCount, allDown, ventOpen, ventDmg };
     });
-    assert(bossSubRes.subCount === 3 && bossSubRes.allDown && bossSubRes.ventOpen && bossSubRes.ventDmg === 250, 'Boss Subsystems failed: ' + JSON.stringify(bossSubRes));
+    assert(bossSubRes.subCount === 6 && bossSubRes.allDown && bossSubRes.ventOpen && bossSubRes.ventDmg === 250, 'Boss Subsystems failed: ' + JSON.stringify(bossSubRes));
     pass('Boss Subsystems & x2.5 Reactor Vent', JSON.stringify(bossSubRes));
 
     // 12. Co-op Net v3: Proto check, Out-of-order drop, Ghost Fix, <= 4 KB Snapshot, Full Guest Parity, Guest Restart/Next
@@ -547,8 +549,8 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
         overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
       };
     });
-    assert(!landRes.overflow && landRes.dpr <= 1.5 && landRes.bossScreenY >= 10 && landRes.bossScreenY <= 400 && landRes.pauseTopId === 'btnPause', 'Pixel landscape framing/touch failed: ' + JSON.stringify(landRes));
-    pass('Pixel Landscape (915x412): DPR Cap, Boss On-Screen & PAUSE Unblocked', JSON.stringify(landRes));
+    assert(!landRes.overflow && landRes.dpr <= 1.5 && landRes.camZoom >= 0.44 && landRes.pauseTopId === 'btnPause', 'Pixel landscape framing/touch failed: ' + JSON.stringify(landRes));
+    pass('Pixel Landscape (915x412): DPR Cap, Subtle Boss Zoom & PAUSE Unblocked', JSON.stringify(landRes));
 
     // 15. Pixel Portrait (412x915) & iPad mini (768x1024)
     await page.setViewportSize({ width: 412, height: 915 });
@@ -824,7 +826,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
       const sim = window.OUTPOST.sim;
       const p = sim.players[0];
       p.x = sim.centerX; p.y = 4500;
-      p.siegeMode = 2; p.siegeTarget = 2; p.siegeTimer = 0; p.fireCd = 0;
+      p.siegeMode = 2; p.siegeTarget = 2; p.siegeTimer = 0; p.fireCd = 0; p.coaxCd = 99;
       const wall = { id: 99991, kind: 'wall', sub: 'concrete', x: p.x - 60, y: p.y - 200, w: 120, h: 30, extH: 18, hp: 300, maxHp: 300, destroyed: false, stage: 0, breaches: [], interiorProps: [] };
       sim.structures.push(wall);
       const bandIdx = Math.floor(wall.y / sim.bandH);
@@ -872,7 +874,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
       }
       sim.reset(0, 'tank');
       const p = sim.players[0];
-      p.x = sim.centerX; p.y = 5280;
+      const mbEnc = sim.encounters.find(e => e.isMiniBoss); p.x = sim.centerX; p.y = (mbEnc ? mbEnc.triggerY : 9500) - 20;
       sim.step(1 / 60);
       const mbSpawned = sim.miniBossSpawned && sim.enemies.some(e => e.isMiniBoss && !e.isBoss);
       const mb = sim.enemies.find(e => e.isMiniBoss);
@@ -880,7 +882,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
       const miniBossClean = mbSpawned && sim.miniBossDefeated && !sim.bossDefeated && !sim.extractActive && !sim.missionCleared;
 
       sim.reset(0, 'heli');
-      sim.players[0].y = 7050;
+      const cvEnc = sim.encounters.find(e => e.isConvoy || e.isConvoyAmbush); sim.players[0].y = (cvEnc ? cvEnc.triggerY : 12200) - 20;
       sim.step(1 / 60);
       const convoyTriggered = sim.convoyActive && sim.enemies.some(e => e.type === 'convoy' && e.convoyRoute === 'north');
 
@@ -893,13 +895,13 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
       return { dims, miniBossClean, convoyTriggered, sleptWhenFar, wokeOnDamage };
     });
     assert(
-      levelRes.dims[0].w === 2200 && levelRes.dims[0].h === 10800 && levelRes.dims[0].sectors === 6 && levelRes.dims[0].midPads === 4 &&
-      levelRes.dims[1].w === 2200 && levelRes.dims[1].h === 12000 && levelRes.dims[1].sectors === 6 && levelRes.dims[1].midPads === 4 &&
-      levelRes.dims[2].w === 2400 && levelRes.dims[2].h === 12800 && levelRes.dims[2].sectors === 6 && levelRes.dims[2].midPads === 4 &&
+      levelRes.dims[0].w === 2200 && levelRes.dims[0].h === 18400 && levelRes.dims[0].sectors === 8 && levelRes.dims[0].midPads === 7 &&
+      levelRes.dims[1].w === 2200 && levelRes.dims[1].h === 21200 && levelRes.dims[1].sectors === 9 && levelRes.dims[1].midPads === 8 &&
+      levelRes.dims[2].w === 2400 && levelRes.dims[2].h === 23600 && levelRes.dims[2].sectors === 10 && levelRes.dims[2].midPads === 9 &&
       levelRes.miniBossClean && levelRes.convoyTriggered && levelRes.sleptWhenFar && levelRes.wokeOnDamage,
       'Level/mini-boss/convoy/sleep failed: ' + JSON.stringify(levelRes)
     );
-    pass('v0.4.0 Corridors (2200x10800/12000, 2400x12800), 6 Sectors, 4 Checkpoints, Mini-Boss, Convoy & Sleep', JSON.stringify(levelRes.dims.map(d => d.code + ':' + d.w + 'x' + d.h + '/' + d.sectors + 'sec/' + d.midPads + 'cp')));
+    pass('v0.5.0 Corridors (2200x18400/21200, 2400x23600), 8/9/10 Sectors, 7/8/9 Checkpoints, Mini-Boss, Convoy & Sleep', JSON.stringify(levelRes.dims.map(d => d.code + ':' + d.w + 'x' + d.h + '/' + d.sectors + 'sec/' + d.midPads + 'cp')));
 
     // 26. v0.4.0 Sustained 4P Snapshot Budget <= 4,096 B across M1/M2/M3 + Guest Mortar & Scar-Log Sync
     const coop4Res = await page.evaluate(() => {
@@ -1133,10 +1135,327 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
       'Ricochet SFX throttle failed: ' + JSON.stringify(ricoRes));
     pass('v0.4.0 QA P2 Ricochet SFX Throttled To 0.35 s Popup Cadence', JSON.stringify(ricoRes));
 
+
+    // 30. v0.5.0 Boss Camera Overhaul: player-centered subtle zoom (~0.85x) + lastBossMarkers when boss off-screen
+    const bossCamRes = await page.evaluate(() => {
+      window.OUTPOST.selectVehicle('heli');
+      window.OUTPOST.startGame('solo', 0);
+      const sim = window.OUTPOST.sim;
+      const ren = window.OUTPOST.renderer;
+      const p = sim.players[0];
+      p.x = sim.centerX; p.y = 2200;
+      for (let i = 0; i < 45; i++) ren.render(sim, 0);
+      const normalZoom = ren.camZoom;
+      const boss = sim.spawnStageBoss(); // boss at y=620, well north (off-screen)
+      for (let i = 0; i < 60; i++) ren.render(sim, 0);
+      const bossZoom = ren.camZoom;
+      const camDeltaY = Math.abs(ren.camY - (p.y - Math.min(90, (ren.viewH / bossZoom) * 0.1)));
+      const markers = (ren.lastBossMarkers || []).length;
+      const m0 = ren.lastBossMarkers && ren.lastBossMarkers[0] ? { phase: ren.lastBossMarkers[0].phase, hpFrac: ren.lastBossMarkers[0].hpFrac, hasName: !!ren.lastBossMarkers[0].name } : null;
+      return { normalZoom: +normalZoom.toFixed(3), bossZoom: +bossZoom.toFixed(3), ratio: +(bossZoom / normalZoom).toFixed(2), camDeltaY: Math.round(camDeltaY), markers, m0 };
+    });
+    assert(
+      bossCamRes.bossZoom >= 0.45 && bossCamRes.ratio >= 0.80 && bossCamRes.ratio <= 0.90 &&
+      bossCamRes.camDeltaY <= 120 && bossCamRes.markers >= 1 && bossCamRes.m0 && bossCamRes.m0.phase === 1 && bossCamRes.m0.hasName,
+      'v0.5.0 boss camera / lastBossMarkers failed: ' + JSON.stringify(bossCamRes)
+    );
+    pass('v0.5.0 Boss Camera (Player-Centered, ~0.85x Relative Zoom & Off-Screen lastBossMarkers)', JSON.stringify(bossCamRes));
+
+    // 31. v0.5.0 Multi-Stage Bosses: 4-6 emplacements, 66%/33% hard gates discard overflow + 1.6s invuln + bullet clear, 1-4P HP scaling, super 18% cap & solo TTK pacing
+    const bossStageRes = await page.evaluate(() => {
+      const counts = [];
+      for (let m = 0; m < 3; m++) {
+        window.OUTPOST.startGame('solo', m);
+        const b = window.OUTPOST.sim.spawnStageBoss();
+        counts.push(b.subsystems.length);
+      }
+      // 1P vs 4P HP scaling
+      window.OUTPOST.startGame('solo', 0);
+      const sim = window.OUTPOST.sim;
+      const b1 = sim.spawnStageBoss();
+      const hp1P = b1.maxHp;
+      // Add 3 more players for 4P scaling check
+      sim.reset(0, 'heli', [
+        { slot: 0, vehicle: 'heli', name: 'P1' },
+        { slot: 1, vehicle: 'tank', name: 'P2' },
+        { slot: 2, vehicle: 'vtol', name: 'P3' },
+        { slot: 3, vehicle: 'mech', name: 'P4' },
+      ]);
+      const b4 = sim.spawnStageBoss();
+      const hp4P = b4.maxHp;
+      const scale4P = +(hp4P / hp1P).toFixed(2);
+
+      // Phase gate overflow discard + 1.6s invuln + bullet clear + super 18% cap
+      window.OUTPOST.startGame('solo', 0);
+      const s = window.OUTPOST.sim;
+      const boss = s.spawnStageBoss();
+      // Super cap check: 99999 super damage should be capped to ~18% of phase pool
+      const hpStart = boss.hp;
+      s.damageEnemy(boss, 99999, 0, { isSuper: true });
+      const superDealt = Math.round(hpStart - boss.hp);
+      const maxExpectedSuper = Math.round((boss.maxHp / 3) * 0.18) + 2;
+
+      // Spawn enemy bullets near boss, then trigger P1 -> P2 gate with huge overkill
+      s.projectiles.push({ id: 99901, fromPlayer: false, x: boss.x + 80, y: boss.y + 80, vx: 0, vy: 100, dmg: 10, radius: 5, life: 2, color: '#f87171', kind: 'bullet' });
+      const enBulletsBefore = s.projectiles.filter(pr => !pr.fromPlayer).length;
+      s.damageEnemy(boss, 50000, 0); // overkill past 66% gate
+      const phaseAfterGate1 = boss.phase;
+      const hpAtGate1 = boss.hp;
+      const expectedGate1 = boss.phaseGates[0];
+      const invulnAtGate1 = +boss.phaseTransitionTimer.toFixed(2);
+      const enBulletsAfter = s.projectiles.filter(pr => !pr.fromPlayer).length;
+      // Damage during invuln is ignored
+      s.damageEnemy(boss, 5000, 0);
+      const hpAfterInvulnHit = boss.hp;
+      // Clear invuln, trigger P2 -> P3 gate
+      boss.phaseTransitionTimer = 0;
+      s.damageEnemy(boss, 50000, 0);
+      const phaseAfterGate2 = boss.phase;
+      const hpAtGate2 = boss.hp;
+      const expectedGate2 = boss.phaseGates[1];
+      // Solo TTK sanity: 3s of sustained 300 DPS (900 dmg) cannot kill a 12,000 HP boss
+      const soloTtkSec = Math.round(hp1P / 180);
+      return { counts, hp1P, hp4P, scale4P, superDealt, maxExpectedSuper, phaseAfterGate1, hpAtGate1, expectedGate1, invulnAtGate1, enBulletsBefore, enBulletsAfter, hpAfterInvulnHit, phaseAfterGate2, hpAtGate2, expectedGate2, soloTtkSec };
+    });
+    assert(
+      bossStageRes.counts[0] === 4 && bossStageRes.counts[1] === 5 && bossStageRes.counts[2] === 6 &&
+      bossStageRes.scale4P >= 2.65 && bossStageRes.scale4P <= 2.75 &&
+      bossStageRes.superDealt <= bossStageRes.maxExpectedSuper &&
+      bossStageRes.phaseAfterGate1 === 2 && bossStageRes.hpAtGate1 === bossStageRes.expectedGate1 &&
+      bossStageRes.invulnAtGate1 >= 1.5 && bossStageRes.enBulletsBefore > 0 && bossStageRes.enBulletsAfter === 0 &&
+      bossStageRes.hpAfterInvulnHit === bossStageRes.hpAtGate1 &&
+      bossStageRes.phaseAfterGate2 === 3 && bossStageRes.hpAtGate2 === bossStageRes.expectedGate2 &&
+      bossStageRes.soloTtkSec >= 60,
+      'v0.5.0 multi-stage boss failed: ' + JSON.stringify(bossStageRes)
+    );
+    pass('v0.5.0 Multi-Stage Bosses (4/5/6 Emplacements, 66%/33% Gates, 1.6s Invuln, Bullet Clear, 4P Scaling & 18% Super Cap)', JSON.stringify(bossStageRes));
+
+    // 32. v0.5.0 Enemy Density (130-220), <=36 Awake Cap, Straggler Retire, M1 Coastal Ships & M2/M3 6-Car Armored Train
+    const setpieceRes = await page.evaluate(() => {
+      const sim = window.OUTPOST.sim;
+      const totals = [];
+      for (let m = 0; m < 3; m++) {
+        window.OUTPOST.startGame('solo', m);
+        totals.push(sim.encounters.reduce((a, e) => a + e.enemies.length, 0));
+      }
+      // Test <=36 awake cap via spawnQueue & straggler retire (>1400 px behind player)
+      window.OUTPOST.startGame('solo', 0);
+      const p = sim.players[0];
+      p.x = sim.centerX; p.y = 14000;
+      for (let i = 0; i < 60; i++) sim.spawnQueue.push({ spawnAt: 0, spec: { type: 'jeep', x: sim.centerX + (i % 5) * 40, y: 13800 } });
+      for (let i = 0; i < 25; i++) sim.step(1 / 60);
+      const awakeCount = sim.enemies.filter(e => !e.sleeping && !e.isBoss && !e.isMiniBoss && e.domain !== 'water').length;
+      const queuedLeft = sim.spawnQueue.length;
+      // Move player north >1600 px so stragglers retire
+      p.y = 11500;
+      sim.step(1 / 60);
+      const afterRetire = sim.enemies.filter(e => e.type === 'jeep').length;
+
+      // M1 Coastal Ships: gunboat_patrol & gunboat_heavy constrained to West ocean strip x=0..420
+      const gb = sim.spawnEnemy('gunboat_patrol', 210, 14000, { waterZoneIdx: 0, patrolDir: 1 });
+      const fr = sim.spawnEnemy('gunboat_heavy', 210, 3500, { waterZoneIdx: 1, patrolDir: 1 });
+      for (let i = 0; i < 30; i++) sim.step(1 / 60);
+      const shipsInWater = gb.x >= 0 && gb.x <= 420 && fr.x >= 0 && fr.x <= 420 && fr.subsystems && fr.subsystems.length === 2;
+
+      // M2 6-Car Armored Train: volatile ammo car chain + pass-through breach + flank underpass
+      window.OUTPOST.selectVehicle('tank');
+      window.OUTPOST.startGame('solo', 1);
+      const tr = sim._spawnTrainFromTrack(sim.railTracks[0]);
+      tr.warningTimer = 0;
+      sim.step(1 / 60); // becomes active
+      tr.x = sim.centerX + 320;
+      sim.step(1 / 60);
+      const carCount = tr.cars.length;
+      const ammoCar = tr.cars.find(c => c.kind === 'supply');
+      const prevAdjHp = tr.cars[ammoCar.idx - 1].hp;
+      sim._damageTrainCar(tr, ammoCar, ammoCar.maxHp + 10, 0);
+      const chainDamaged = tr.cars[ammoCar.idx - 1].hp < prevAdjHp;
+      // Ground player passes cleanly through flank underpass even while train is active
+      const tp = sim.players[0];
+      tp.x = tr.underpassX + tr.underpassW * 0.5;
+      tp.y = tr.y;
+      const yBeforeUnderpass = tp.y;
+      sim.step(1 / 60);
+      const underpassClear = Math.abs(tp.y - yBeforeUnderpass) < 12;
+      return { totals, awakeCount, queuedLeft, afterRetire, shipsInWater, carCount, chainDamaged, underpassClear };
+    });
+    assert(
+      setpieceRes.totals[0] >= 130 && setpieceRes.totals[1] >= 150 && setpieceRes.totals[2] >= 180 &&
+      setpieceRes.awakeCount <= 36 && setpieceRes.queuedLeft > 0 && setpieceRes.afterRetire === 0 &&
+      setpieceRes.shipsInWater && setpieceRes.carCount === 6 && setpieceRes.chainDamaged && setpieceRes.underpassClear,
+      'v0.5.0 density/ships/train failed: ' + JSON.stringify(setpieceRes)
+    );
+    pass('v0.5.0 Density (136/170/191), <=36 Awake Cap, Straggler Retire, M1 Coastal Ships & 6-Car Armored Train', JSON.stringify(setpieceRes));
+
+    // 33. v0.5.0 Aircraft Ground-Strike Ordnance destroys buildings & medal crates while primary guns still pass over roofs
+    const airGroundRes = await page.evaluate(() => {
+      const sim = window.OUTPOST.sim;
+      window.OUTPOST.selectVehicle('heli');
+      window.OUTPOST.startGame('solo', 0);
+      const hangar = sim.structures.find(s => s.kind === 'drive_through');
+      const crate = sim.structures.find(s => s.medalDrop);
+      const flagsOk = !!(hangar && hangar.breachable && hangar.destructible && crate && crate.destructible && !crate.breachable);
+      const p = sim.players[0];
+      // 1) Primary bullet (hitsGroundStructures: false) passes cleanly over hangar roof
+      const hpHangar0 = hangar.hp;
+      sim.projectiles.push({
+        id: 88001, fromPlayer: true, ownerSlot: 0, isAir: true, hitsGroundStructures: false,
+        x: hangar.x + hangar.w * 0.5, y: hangar.y + hangar.h * 0.5, vx: 0, vy: -10, dmg: 100, radius: 5, life: 1, color: '#fde047', splash: 0, kind: 'bullet',
+      });
+      sim.step(1 / 60);
+      const primaryPassedOver = hangar.hp === hpHangar0;
+      // 2) Ground-strike rocket (hitsGroundStructures: true) damages hangar & breaks medal crate
+      sim.projectiles.push({
+        id: 88002, fromPlayer: true, ownerSlot: 0, isAir: true, hitsGroundStructures: true,
+        x: hangar.x + hangar.w * 0.5, y: hangar.y + hangar.h * 0.5, vx: 0, vy: -10, dmg: 120, radius: 6, life: 1, color: '#fb923c', splash: 0, kind: 'a2g_rocket',
+      });
+      sim.projectiles.push({
+        id: 88003, fromPlayer: true, ownerSlot: 0, isAir: true, hitsGroundStructures: true,
+        x: crate.x + crate.w * 0.5, y: crate.y + crate.h * 0.5, vx: 0, vy: -10, dmg: 120, radius: 6, life: 1, color: '#fb923c', splash: 0, kind: 'a2g_rocket',
+      });
+      sim.step(1 / 60);
+      return { flagsOk, primaryPassedOver, hangarDamaged: hangar.hp < hpHangar0, crateDestroyed: !!crate.destroyed };
+    });
+    assert(airGroundRes.flagsOk && airGroundRes.primaryPassedOver && airGroundRes.hangarDamaged && airGroundRes.crateDestroyed, 'Aircraft ground-strike failed: ' + JSON.stringify(airGroundRes));
+    pass('v0.5.0 Aircraft Ground-Strike Ordnance (Destroys Buildings & Crates; Primary Guns Pass Over Roofs)', JSON.stringify(airGroundRes));
+
+    // 34. v0.5.0 Customizable 3-Charge Super Weapons (starts 1/3, max 3, Super Resupply, Tank Mortar/AA toggle, Heli Hellfire, VTOL Cluster, Mech Plasma Beam + Heat + Scorch Trench)
+    const superRes = await page.evaluate(() => {
+      const sim = window.OUTPOST.sim;
+      // Tank: starts 1/3, resupply up to 3, toggle Mortar <-> AA Missile
+      window.OUTPOST.selectVehicle('tank'); window.OUTPOST.startGame('solo', 0);
+      const pt = sim.players[0];
+      const startChg = pt.specialCharges;
+      sim.applyPowerup(pt, 'super_resupply');
+      sim.applyPowerup(pt, 'super_resupply');
+      sim.applyPowerup(pt, 'super_resupply'); // capped at 3
+      const cappedChg = pt.specialCharges;
+      sim.triggerPlayerSpecial(pt); // fires tank_mortar
+      const hasMortarSuper = sim.projectiles.some(pr => pr.isMortar && pr.isSuper);
+      pt.specialCd = 0;
+      sim.toggleTankLoadout(0);
+      const loadoutAfterToggle = pt.tankLoadout;
+      sim.triggerPlayerSpecial(pt); // fires tank_aa
+      const hasAaMissile = sim.projectiles.some(pr => pr.kind === 'aa_missile');
+
+      // Heli: Hellfire Barrage
+      window.OUTPOST.selectVehicle('heli'); window.OUTPOST.startGame('solo', 0);
+      sim.triggerPlayerSpecial(sim.players[0]);
+      const hellfireCount = sim.projectiles.filter(pr => pr.kind === 'hellfire').length;
+
+      // VTOL: Giant Cluster Bomb -> 14 bomblets
+      window.OUTPOST.selectVehicle('vtol'); window.OUTPOST.startGame('solo', 0);
+      sim.triggerPlayerSpecial(sim.players[0]);
+      const hasClusterCan = sim.projectiles.some(pr => pr.kind === 'cluster_canister');
+      for (let i = 0; i < 45; i++) sim.step(1 / 60);
+      const clusterBomblets = sim.pendingClusters.length;
+
+      // Mech: Giant Plasma Beam + heat + scorch trench
+      window.OUTPOST.selectVehicle('mech'); window.OUTPOST.startGame('solo', 0);
+      const pm = sim.players[0];
+      const scarsBefore = sim.scarLog.length;
+      sim.triggerPlayerSpecial(pm);
+      const heatAfterBeam = Math.round(pm.heat);
+      const hasActiveBeam = sim.activeBeams.length >= 1;
+      for (let i = 0; i < 12; i++) sim.step(1 / 60);
+      const scorchAdded = sim.scarLog.length > scarsBefore;
+
+      return { startChg, cappedChg, hasMortarSuper, loadoutAfterToggle, hasAaMissile, hellfireCount, hasClusterCan, clusterBomblets, heatAfterBeam, hasActiveBeam, scorchAdded };
+    });
+    assert(
+      superRes.startChg === 1 && superRes.cappedChg === 3 && superRes.hasMortarSuper &&
+      superRes.loadoutAfterToggle === 'tank_aa' && superRes.hasAaMissile &&
+      superRes.hellfireCount === 8 && superRes.hasClusterCan && superRes.clusterBomblets >= 10 &&
+      superRes.heatAfterBeam >= 50 && superRes.hasActiveBeam && superRes.scorchAdded,
+      'v0.5.0 super weapons failed: ' + JSON.stringify(superRes)
+    );
+    pass('v0.5.0 Customizable 3-Charge Super Weapons (1/3 Start, Resupply, Tank Mortar/AA, Hellfire, Cluster, Plasma Beam)', JSON.stringify(superRes));
+
+    // 35. v0.5.0 Raptor-Style Salvage Scrap + Magnet + Supply Pad Auto-Upgrades (Phase Shield, Turret Pod, Missile Pod)
+    const salvageRes = await page.evaluate(() => {
+      const sim = window.OUTPOST.sim;
+      window.OUTPOST.selectVehicle('tank'); window.OUTPOST.startGame('solo', 0);
+      const p = sim.players[0];
+      const e = sim.spawnEnemy('jeep', p.x + 120, p.y - 40);
+      sim.damageEnemy(e, 999, 0);
+      const scrapDropped = sim.pickups.filter(pk => pk.type === 'scrap').length;
+      sim.step(1 / 60);
+      const arcing = sim.pickups.some(pk => pk.type === 'scrap' && pk.z > 0);
+      // Give player scrap and place on Supply Pad to verify auto-upgrade of all 3 tracks
+      p.scrap = 200;
+      const pad = sim.pads[0];
+      p.x = pad.x; p.y = pad.y;
+      for (let i = 0; i < 200; i++) sim.step(1 / 60);
+      return { scrapDropped, arcing, upgrades: Object.assign({}, p.upgrades), scrapLeft: p.scrap };
+    });
+    assert(
+      salvageRes.scrapDropped >= 2 && salvageRes.arcing &&
+      salvageRes.upgrades.phase_shield >= 1 && salvageRes.upgrades.turret_pod >= 1 && salvageRes.upgrades.missile_pod >= 1,
+      'v0.5.0 salvage/supply upgrades failed: ' + JSON.stringify(salvageRes)
+    );
+    pass('v0.5.0 Salvage Scrap Drops, Arcing Trajectory & Supply Pad Auto-Upgrades', JSON.stringify(salvageRes));
+
+    // 36. v0.5.0 Net v5 Protocol Rejects v4 + 4P Stress Snapshot <= 4096 B (Boss + Train/Ships + Supers + Scrap) + Scar Cap <= 24 + Guest Clutter Parity
+    const netV5Res = await page.evaluate(() => {
+      const rejectV4 = !window.OUTPOST.net.checkVersion(window.OUTPOST.buildId, '0.5.0', 4).ok;
+      const peaks = {};
+      for (let m = 0; m < 3; m++) {
+        const host = new window.OUTPOST.sim.constructor(m);
+        host.reset(m, 'heli', [
+          { slot: 0, vehicle: 'heli', name: 'P1' },
+          { slot: 1, vehicle: 'tank', name: 'P2' },
+          { slot: 2, vehicle: 'vtol', name: 'P3' },
+          { slot: 3, vehicle: 'mech', name: 'P4' },
+        ]);
+        const boss = host.spawnStageBoss();
+        if (host.railTracks.length) {
+          const tr = host._spawnTrainFromTrack(host.railTracks[0]);
+          tr.warningTimer = 0;
+        }
+        for (let k = 0; k < 28; k++) host.spawnEnemy(k % 3 === 0 ? 'gunship' : 'tank', host.centerX + (k - 14) * 35, host.bossY + 240);
+        for (let k = 0; k < 12; k++) host._spawnArcingScrap(host.centerX, host.bossY + 200, 2);
+        let peak = 0;
+        for (let t = 0; t < 20; t++) {
+          if (t === 2) {
+            host.triggerPlayerSpecial(host.players[1]); // tank mortar
+            host.triggerPlayerSpecial(host.players[3]); // mech plasma beam
+          }
+          host.step(1 / 60);
+          const bytes = JSON.stringify({ t: 'snap', d: host.getSnapshot() }).length;
+          if (bytes > peak) peak = bytes;
+        }
+        peaks['M' + (m + 1)] = peak;
+      }
+      // Guest clutter parity (mortar casing + crashing plane on air enemy disappear)
+      const h = new window.OUTPOST.sim.constructor(0);
+      h.reset(0, 'tank', [{ slot: 0, vehicle: 'tank', name: 'P1' }, { slot: 1, vehicle: 'heli', name: 'P2' }]);
+      const g = new window.OUTPOST.sim.constructor(0);
+      g.reset(0, 'tank', [{ slot: 0, vehicle: 'tank', name: 'P1' }, { slot: 1, vehicle: 'heli', name: 'P2' }]);
+      const gs = h.spawnEnemy('gunship', h.centerX, h.startY - 220);
+      gs.id = 2; // id % 10 < 5 deterministic guest crash trigger
+      h.triggerPlayerSpecial(h.players[0]); // tank mortar
+      h.step(1 / 60);
+      g.applySnapshot(h.getSnapshot());
+      const guestCasings = g.clutter.casings.length;
+      h.damageEnemy(gs, 999, 0);
+      h.step(1 / 60);
+      g.applySnapshot(h.getSnapshot());
+      const guestCrashes = g.clutter.crashes.length;
+      const scarCap = window.OUTPOST.renderer.scarChunks.size <= 24;
+      return { rejectV4, peaks, guestCasings, guestCrashes, scarCap };
+    });
+    assert(
+      netV5Res.rejectV4 &&
+      netV5Res.peaks.M1 <= 4096 && netV5Res.peaks.M2 <= 4096 && netV5Res.peaks.M3 <= 4096 &&
+      netV5Res.guestCasings >= 1 && netV5Res.guestCrashes >= 1 && netV5Res.scarCap,
+      'v0.5.0 net v5 / 4P stress / guest clutter failed: ' + JSON.stringify(netV5Res)
+    );
+    pass('v0.5.0 Net v5, 4P Stress Snapshots <= 4096 B (M1/M2/M3), Scar Cap <= 24 & Guest Clutter Parity', JSON.stringify(netV5Res));
+
     assert(errors.length === 0, 'Console/Page errors: ' + errors.join('; '));
     pass('Zero Console & Page Errors', 'clean run');
 
-    console.log('\nALL ' + results.length + ' v0.4.0 CHECKS PASSED!');
+    console.log('\nALL ' + results.length + ' v0.5.0 CHECKS PASSED!');
   } finally {
     await browser.close();
     server.close();

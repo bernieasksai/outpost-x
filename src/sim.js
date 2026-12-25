@@ -4,7 +4,7 @@ const PROJ_COLORS = [
   '#fde047', '#38bdf8', '#fb7185', '#67e8f9', '#c084fc',
   '#fb923c', '#facc15', '#fbbf24', '#a78bfa', '#f87171', '#f43f5e',
 ];
-const PROJ_KINDS = ['bullet', 'shell', 'missile', 'siege_shell', 'mortar'];
+const PROJ_KINDS = ['bullet', 'shell', 'missile', 'siege_shell', 'mortar', 'aa_missile', 'hellfire', 'cluster_canister', 'cluster_sub', 'plasma_beam', 'a2g_rocket'];
 function _packAng(a) {
   let n = ((a % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
   return Math.round((n / (Math.PI * 2)) * 255) & 255;
@@ -112,8 +112,20 @@ class OutpostSim {
     this.landmarks = this.map.landmarks;
     this.roads = this.map.roads;
     this.concreteZones = this.map.concreteZones;
+    this.bossCamMode = true;
     this.waterZones = this.map.waterZones;
     this.bridges = this.map.bridges || [];
+    this.railBridges = this.map.railBridges || [];
+    this.railTracks = this.map.railTracks || [];
+    this.trains = [];
+    this.train = null;
+    this.spawnQueue = [];
+    this.activeBeams = [];
+    this.pendingClusters = [];
+    this.clutter = { casings: [], crashes: [], debris: [], scrapVisuals: [], sparks: [] };
+    this._guestSeenEnemyIds = new Map();
+    this._guestSeenMortarIds = new Set();
+    this._nextCasingSfxTime = 0;
     this.trees = this.map.trees;
     this.searchlights = this.map.searchlights;
     this.encounters = this.map.encounters;
@@ -254,8 +266,16 @@ class OutpostSim {
       fireCd: 0,
       coaxCd: 0,
       specialCd: 0,
-      specialCharges: 2,
-      maxSpecialCharges: 3,
+      specialCharges: typeof SUPER_START_CHARGES !== 'undefined' ? SUPER_START_CHARGES : 1,
+      maxSpecialCharges: typeof SUPER_MAX_CHARGES !== 'undefined' ? SUPER_MAX_CHARGES : 3,
+      superId: v.defaultSuper || 'heli_hellfire',
+      tankLoadout: 'tank_mortar',
+      scrap: 0,
+      upgrades: { phase_shield: 0, turret_pod: 0, missile_pod: 0 },
+      turretPodCd: 0,
+      missilePodCd: 0,
+      padUpgradeCd: 0,
+      primaryShotCount: 0,
       boostCd: 0,
       boostTimer: 0,
       jumpZ: 0,
@@ -313,9 +333,108 @@ class OutpostSim {
     p.overheatTimer = 0;
     p.locks = [];
     p._lockTimers = {};
+    p.superId = (v.id === 'tank') ? (p.tankLoadout || 'tank_mortar') : (v.defaultSuper || 'heli_hellfire');
     this.addPopup(p.x, p.y - 34, v.name + ' READY!', v.color, 1.3);
     this.emit('sfx', 'swap');
     return true;
+  }
+
+  setPlayerSuper(slot, superId) {
+    const p = this.players.find(pl => pl.slot === slot);
+    if (!p || !SUPER_WEAPONS[superId]) return false;
+    if (SUPER_WEAPONS[superId].vehicle === 'tank') {
+      p.tankLoadout = superId;
+      if (p.vehicle === 'tank') p.superId = superId;
+    } else if (SUPER_WEAPONS[superId].vehicle === p.vehicle) {
+      p.superId = superId;
+    } else {
+      return false;
+    }
+    const def = SUPER_WEAPONS[superId];
+    this.addPopup(p.x, p.y - 40, 'SUPER: ' + def.short, '#fbbf24', 1.25);
+    this.emit('sfx', 'swap');
+    return true;
+  }
+
+  toggleTankLoadout(slot) {
+    const p = this.players.find(pl => pl.slot === slot);
+    if (!p) return false;
+    const next = (p.tankLoadout === 'tank_aa') ? 'tank_mortar' : 'tank_aa';
+    return this.setPlayerSuper(slot, next);
+  }
+
+  _spawnCasingClutter(x, y, ang) {
+    const pool = this.clutter.casings;
+    const cap = CLUTTER_POOL_CAPS.casings || 12;
+    if (pool.length >= cap) pool.shift();
+    const ejectAng = ang + Math.PI * 0.5 + (this.rng() - 0.5) * 0.45;
+    const spd = 70 + this.rng() * 55;
+    pool.push({
+      x, y, z: 12,
+      vx: Math.cos(ejectAng) * spd,
+      vy: Math.sin(ejectAng) * spd,
+      vz: 140 + this.rng() * 60,
+      angle: ang,
+      spin: (this.rng() < 0.5 ? -1 : 1) * (8 + this.rng() * 6),
+      bounced: false,
+      life: 1.4,
+    });
+  }
+
+  _spawnCrashClutter(x, y, type, color) {
+    const pool = this.clutter.crashes;
+    const cap = CLUTTER_POOL_CAPS.crashes || 4;
+    if (pool.length >= cap) pool.shift();
+    const dur = 0.65 + this.rng() * 0.55;
+    const dir = (this.rng() < 0.5 ? -1 : 1);
+    pool.push({
+      x, y, z: 64,
+      vx: dir * (70 + this.rng() * 55),
+      vy: 40 + this.rng() * 60,
+      angle: this.rng() * Math.PI * 2,
+      spin: dir * (5.5 + this.rng() * 3.5),
+      type: type || 'gunship',
+      color: color || '#f43f5e',
+      age: 0,
+      dur,
+    });
+  }
+
+  _stampDebrisClutter(x, y, count = 3) {
+    const pool = this.clutter.debris;
+    const cap = CLUTTER_POOL_CAPS.debris || 80;
+    const n = Math.min(5, Math.max(1, count));
+    for (let i = 0; i < n; i++) {
+      const a = this.rng() * Math.PI * 2;
+      const d = 14 + this.rng() * 44;
+      const dx = Math.round(x + Math.cos(a) * d);
+      const dy = Math.round(y + Math.sin(a) * d);
+      const r = 6 + Math.round(this.rng() * 8);
+      if (pool.length >= cap) pool.shift();
+      pool.push({ x: dx, y: dy, r, angle: a, kind: i % 2 === 0 ? 'debris_plate' : 'debris_rubble' });
+      this.emitScar({ kind: 'debris', x: dx, y: dy, r, angle: +a.toFixed(2) });
+    }
+  }
+
+  _spawnArcingScrap(x, y, count = 2) {
+    const n = Math.min(4, Math.max(1, count));
+    for (let i = 0; i < n; i++) {
+      const a = this.rng() * Math.PI * 2;
+      const dist = 32 + this.rng() * 58;
+      const tx = clamp(x + Math.cos(a) * dist, 60, this.worldW - 60);
+      const ty = clamp(y + Math.sin(a) * dist, 80, this.worldH - 180);
+      const pk = this.spawnPickup(x, y, 'scrap');
+      if (pk) {
+        pk.arcStartX = x;
+        pk.arcStartY = y;
+        pk.arcTargetX = tx;
+        pk.arcTargetY = ty;
+        pk.arcT = 0;
+        pk.arcDur = 0.42 + this.rng() * 0.22;
+        pk.z = 0;
+        pk.life = 22;
+      }
+    }
   }
 
   _pushDelta(entry) {
@@ -347,6 +466,7 @@ class OutpostSim {
       const dropIdx = this.scarLog.findIndex(st => st.kind === 'scorch');
       this.scarLog.splice(dropIdx !== -1 ? dropIdx : 0, 1);
     }
+    if (ev.kind === 'debris') return ev;
     const scDelta = { k: 'sc', kind: ev.kind, x: Math.round(ev.x), y: Math.round(ev.y) };
     if (ev.r) scDelta.r = Math.round(ev.r);
     if (ev.w) scDelta.w = Math.round(ev.w);
@@ -463,10 +583,14 @@ class OutpostSim {
 
   spawnEnemy(typeId, x, y, opts = null) {
     const t = ENEMY_TYPES[typeId] || ENEMY_TYPES.jeep;
-    const subsSpec = (t.isBoss || t.isMiniBoss) && BOSS_SUBSYSTEMS[t.id] ? BOSS_SUBSYSTEMS[t.id] : null;
+    const subsSpec = (t.isBoss || t.isMiniBoss || t.isFrigate) && BOSS_SUBSYSTEMS[t.id] ? BOSS_SUBSYSTEMS[t.id] : null;
+    const playerCount = Math.max(1, Math.min(4, this.players.length || 1));
+    const coopScale = t.isBoss ? (BOSS_COOP_HP_SCALE[playerCount - 1] || 1.0) : 1.0;
+    const scaledHp = Math.round(t.hp * coopScale);
     const e = {
       id: this.nextEntId++,
       type: t.id,
+      domain: t.domain || (t.isAir ? 'air' : 'ground'),
       x, y,
       vx: 0, vy: 0,
       angle: Math.PI / 2,
@@ -474,12 +598,21 @@ class OutpostSim {
       turretAngle: Math.PI / 2,
       trackPhase: 0,
       recoilOffset: 0,
-      hp: t.hp,
-      maxHp: t.hp,
+      hp: scaledHp,
+      maxHp: scaledHp,
       radius: t.radius,
       isAir: t.isAir,
       isBoss: !!t.isBoss,
       isMiniBoss: !!t.isMiniBoss,
+      isFrigate: !!t.isFrigate,
+      waterZoneIdx: (opts && opts.waterZoneIdx != null) ? opts.waterZoneIdx : (t.domain === 'water' ? 0 : -1),
+      patrolDir: (opts && opts.patrolDir != null) ? opts.patrolDir : 1,
+      wavePhase: this.rng() * Math.PI * 2,
+      sinkT: 0,
+      phase: 1,
+      phaseTimer: 0,
+      phaseTransitionTimer: 0,
+      phaseGates: t.isBoss ? [Math.round(scaledHp * 0.66), Math.round(scaledHp * 0.33)] : null,
       sleeping: false,
       wakeTimer: 0,
       fireCd: 0.4 + this.rng() * t.fireRate,
@@ -497,10 +630,18 @@ class OutpostSim {
       paintTimer: 0,
       paintedBy: -1,
       telegraph: null,
-      subsystems: subsSpec ? subsSpec.map(sb => ({
-        id: sb.id, name: sb.name, ox: sb.ox, oy: sb.oy,
-        hp: sb.hp, maxHp: sb.hp, destroyed: false,
-      })) : null,
+      subsystems: subsSpec ? subsSpec.map((sb, idx) => {
+        const shp = Math.round(sb.hp * coopScale);
+        return {
+          id: sb.id, name: sb.name, ox: sb.ox, oy: sb.oy,
+          hp: shp, maxHp: shp, destroyed: false,
+          fireRate: sb.fireRate || 1.6,
+          fireCd: 1.2 + idx * 0.25,
+          dmg: sb.dmg || 16,
+          projSpeed: sb.projSpeed || 460,
+          turretAngle: Math.PI / 2,
+        };
+      }) : null,
       ventOpen: false,
       ventTimer: 0,
     };
@@ -539,6 +680,14 @@ class OutpostSim {
   applyPowerup(p, typeId) {
     const def = POWERUPS[typeId];
     if (!def) return;
+    if (def.isScrap) {
+      const amt = def.scrapValue || 10;
+      p.scrap = (p.scrap || 0) + amt;
+      this.score += amt * 2;
+      this.emit('sfx', 'scrap_pickup');
+      this.addPopup(p.x, p.y - 26, '+' + amt + ' SCRAP', '#fbbf24', 0.95);
+      return;
+    }
     if (def.isMedal) {
       p.medalChain = Math.min(MEDAL_CHAIN_MAX, (p.medalChainTimer > 0 ? p.medalChain : 0) + 1);
       p.medalChainTimer = MEDAL_CHAIN_WINDOW;
@@ -561,7 +710,7 @@ class OutpostSim {
       p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * 0.45));
     } else if (typeId === 'shield') {
       p.shield = Math.min(p.maxShield, p.shield + 85);
-    } else if (typeId === 'special_charge') {
+    } else if (typeId === 'special_charge' || typeId === 'super_resupply') {
       p.specialCharges = Math.min(p.maxSpecialCharges, p.specialCharges + 1);
       p.specialCd = 0;
     } else if (typeId === 'rapid') {
@@ -675,7 +824,7 @@ class OutpostSim {
     return true;
   }
 
-  explode(x, y, radius, dmg, ownerSlot = -1, friendlyToPlayers = true, color = '#fb923c', fuseDepth = 0) {
+  explode(x, y, radius, dmg, ownerSlot = -1, friendlyToPlayers = true, color = '#fb923c', fuseDepth = 0, extraOpts = null) {
     this.shake = Math.max(this.shake, clamp(radius / 13, 4, 22));
     this.addRing(x, y, radius, color, 0.38, 6);
     this.addFlash(x, y, radius * 1.1, color, 0.25);
@@ -683,8 +832,10 @@ class OutpostSim {
     this.addSmoke(x, y, Math.min(4, Math.max(2, Math.round(radius / 55))), 14, 30, 1.8, 3.6, true);
     this.spawnParticles(x, y, Math.min(18, Math.round(radius / 8)), color, 70, 260, 3, 10, 0.22, 0.65);
     this.spawnParticles(x, y, 8, '#fef08a', 50, 190, 2, 6, 0.15, 0.4);
+    if (radius >= 90) this._stampDebrisClutter(x, y, radius >= 150 ? 4 : 2);
     this.emit('sfx', radius >= 150 ? 'bigboom' : 'boom');
     this.emitFx({ kind: 'boom', x: Math.round(x), y: Math.round(y), r: Math.round(radius), color });
+    if (friendlyToPlayers && this.trains.length) this._damageTrainSplash(x, y, radius, dmg, ownerSlot);
 
     // Ignite/flatten nearby pine trees (spatial band query)
     for (const tr of this._queryBandTrees(y - radius - 32, y + radius + 32)) {
@@ -703,7 +854,8 @@ class OutpostSim {
       const d = Math.hypot(e.x - x, e.y - y);
       if (d <= radius + e.radius) {
         const falloff = 1 - clamp(d / (radius + e.radius + 1), 0, 0.65);
-        this.damageEnemy(e, dmg * falloff, ownerSlot, { isHeavy: true, isSplash: true, hitX: x, hitY: y });
+        this.damageEnemy(e, dmg * falloff, ownerSlot, { isHeavy: true, isSplash: true, isSuper: !!(extraOpts && extraOpts.isSuper), hitX: x, hitY: y });
+        if (extraOpts && extraOpts.stunDur && !e.isAir && !e.isBoss) e.stunTimer = Math.max(e.stunTimer, extraOpts.stunDur);
       }
     }
 
@@ -740,7 +892,7 @@ class OutpostSim {
 
   // v0.4.0 Ground-only mortar blast: damages ground enemies/bosses, structures, walls, props, trees & flank bridges.
   // Strictly ignores ALL air units (e.isAir, including gunship and M1 boss_harbor).
-  explodeGround(x, y, radius, dmg, ownerSlot = -1, color = '#fb923c', fuseDepth = 0) {
+  explodeGround(x, y, radius, dmg, ownerSlot = -1, color = '#fb923c', fuseDepth = 0, extraOpts = null) {
     this.shake = Math.max(this.shake, clamp(radius / 11, 6, 22));
     this.addRing(x, y, radius, color, 0.42, 7);
     this.addRing(x, y, radius * 0.65, '#fef08a', 0.28, 4);
@@ -749,8 +901,10 @@ class OutpostSim {
     this.addSmoke(x, y, Math.min(5, Math.max(3, Math.round(radius / 45))), 16, 34, 1.9, 3.8, true);
     this.spawnParticles(x, y, 22, color, 70, 270, 3, 11, 0.24, 0.68);
     this.spawnParticles(x, y, 10, '#fef08a', 55, 200, 2, 6, 0.16, 0.44);
+    if (radius >= 90) this._stampDebrisClutter(x, y, radius >= 150 ? 4 : 2);
     this.emit('sfx', 'bigboom');
     this.emitFx({ kind: 'mortar_impact', x: Math.round(x), y: Math.round(y), r: Math.round(radius), color, groundOnly: true });
+    if (this.trains.length) this._damageTrainSplash(x, y, radius, dmg, ownerSlot);
 
     for (const tr of this._queryBandTrees(y - radius - 32, y + radius + 32)) {
       if (tr.crushed) continue;
@@ -770,7 +924,7 @@ class OutpostSim {
       const d = Math.hypot(e.x - x, e.y - y);
       if (d <= radius + e.radius) {
         const falloff = 1 - clamp(d / (radius + e.radius + 1), 0, 0.62);
-        this.damageEnemy(e, dmg * falloff, ownerSlot, { isHeavy: true, isSplash: true, isMortar: true, hitX: x, hitY: y });
+        this.damageEnemy(e, dmg * falloff, ownerSlot, { isHeavy: true, isSplash: true, isMortar: true, isSuper: !!(extraOpts && extraOpts.isSuper), hitX: x, hitY: y });
       }
     }
 
@@ -977,7 +1131,21 @@ class OutpostSim {
     if (e.sleeping) { e.sleeping = false; }
     e.wakeTimer = 4.0;
 
+    if (e.isBoss && e.phaseTransitionTimer > 0) {
+      if (this.time >= (e._invulnFxCd || 0)) {
+        e._invulnFxCd = this.time + 0.35;
+        this.spawnParticles(opts.hitX != null ? opts.hitX : e.x, opts.hitY != null ? opts.hitY : e.y, 4, '#cbd5e1', 60, 160, 2, 4, 0.1, 0.2);
+        this.emit('sfx', 'ricochet');
+      }
+      return;
+    }
+
     let finalDmg = amount;
+
+    if (e.isBoss && opts.isSuper) {
+      const phaseCap = Math.round((e.maxHp / 3) * (typeof BOSS_SUPER_PHASE_CAP !== 'undefined' ? BOSS_SUPER_PHASE_CAP : 0.18));
+      if (finalDmg > phaseCap) finalDmg = phaseCap;
+    }
 
     // Co-op Paint & Detonate (+60% teammate heavy damage, +25% solo heavy)
     if (e.paintTimer > 0 && opts.isHeavy) {
@@ -995,18 +1163,15 @@ class OutpostSim {
       }
     }
 
-    // Boss & Mini-Boss Subsystems & x2.5 Reactor Vent
-    if ((e.isBoss || e.isMiniBoss) && e.subsystems && e.subsystems.length) {
+    // Boss, Mini-Boss & Coastal Frigate Gun Emplacements & x2.5 Reactor Vent
+    if ((e.isBoss || e.isMiniBoss || e.isFrigate) && e.subsystems && e.subsystems.length) {
       const aliveSubs = e.subsystems.filter(sb => !sb.destroyed);
-      // Subsystems stay targetable during the brief post-volley vent; the x2.5 multiplier
-      // only applies once every subsystem is destroyed.
       if (aliveSubs.length > 0) {
-        // Check if hit lands on/near a subsystem (or target subsystem directly via opts.subId)
         let hitSub = null;
         if (opts.subId) {
           hitSub = aliveSubs.find(sb => sb.id === opts.subId) || null;
         } else if (opts.hitX != null && opts.hitY != null) {
-          let bestD = 42;
+          let bestD = e.isBoss ? (typeof BOSS_PART_HIT_RADIUS !== 'undefined' ? BOSS_PART_HIT_RADIUS : 64) : 44;
           for (const sb of aliveSubs) {
             const sx = e.x + sb.ox, sy = e.y + sb.oy;
             const d = Math.hypot(opts.hitX - sx, opts.hitY - sy);
@@ -1025,6 +1190,8 @@ class OutpostSim {
             this.addPopup(sx, sy - 26, hitSub.name + ' DESTROYED!', '#facc15', 1.35);
             this.emit('sfx', 'boom');
             this.emitFx({ kind: 'part_break', x: Math.round(sx), y: Math.round(sy), name: hitSub.name });
+            this._stampDebrisClutter(sx, sy, 3);
+            this._spawnArcingScrap(sx, sy, 2);
             this.spawnPickup(sx, sy);
             // If all subsystems are down, expose the x2.5 Reactor Vent!
             if (e.subsystems.every(sb => sb.destroyed)) {
@@ -1039,6 +1206,28 @@ class OutpostSim {
         }
       } else if (aliveSubs.length === 0) {
         finalDmg *= REACTOR_VENT_MULT;
+      }
+    }
+
+    // v0.5.0 Hard-gated Boss Phases at 66% (P1->P2) and 33% (P2->P3): zero damage carryover + 1.6s invuln + bullet clear
+    if (e.isBoss && e.phaseGates) {
+      const gate1 = e.phaseGates[0];
+      const gate2 = e.phaseGates[1];
+      if (e.phase === 1 && (e.hp - finalDmg) <= gate1) {
+        e.hp = gate1;
+        e.phase = 2;
+        e.phaseTimer = 0;
+        e.phaseTransitionTimer = BOSS_PHASE_TRANSITION_DUR;
+        this._triggerBossPhaseTransition(e, 2);
+        return;
+      }
+      if (e.phase === 2 && (e.hp - finalDmg) <= gate2) {
+        e.hp = gate2;
+        e.phase = 3;
+        e.phaseTimer = 0;
+        e.phaseTransitionTimer = BOSS_PHASE_TRANSITION_DUR;
+        this._triggerBossPhaseTransition(e, 3);
+        return;
       }
     }
 
@@ -1063,6 +1252,11 @@ class OutpostSim {
     this.addSmoke(e.x, e.y, e.isBoss ? 8 : 3, 14, 30, 1.8, 3.8, true);
     this.addFlash(e.x, e.y, e.isBoss ? 220 : 85, '#fb923c', 0.28);
     this.addDecal('scorch', e.x, e.y, this.rng() * Math.PI * 2, e.radius * 1.45, 0.65);
+    this._stampDebrisClutter(e.x, e.y, e.isBoss ? 5 : 2);
+    this._spawnArcingScrap(e.x, e.y, e.isBoss ? 4 : (e.isMiniBoss || e.isFrigate ? 3 : 2));
+    if (e.isAir && (e.isBoss || this.rng() < 0.45)) {
+      this._spawnCrashClutter(e.x, e.y, e.type, t.color);
+    }
     this.emit('sfx', e.isBoss ? 'bigboom' : 'boom');
 
     if (e.isBoss) {
@@ -1096,9 +1290,38 @@ class OutpostSim {
         this.spawnPickup(e.x, e.y - 28, 'medal_blue');
         this.emit('toast', 'CONVOY INTERCEPTED! +1200 BONUS!');
       }
+    } else if (e.isFrigate) {
+      this.shake = 18;
+      this.spawnPickup(e.x - 28, e.y, 'weapon_up');
+      this.spawnPickup(e.x + 28, e.y, 'super_resupply');
+      this.spawnPickup(e.x, e.y - 26, 'repair');
+      this.emit('toast', 'COASTAL FRIGATE SUNK! BONUS LOOT DROPPED!');
+    } else if ((e.type === 'walker' || e.type === 'bunker' || e.type === 'gunboat_patrol') && this.rng() < 0.14) {
+      this.spawnPickup(e.x, e.y, 'super_resupply');
     } else if (this.rng() < 0.26) {
       this.spawnPickup(e.x, e.y, null, killer ? killer.vehicle : null);
     }
+  }
+
+  _triggerBossPhaseTransition(boss, newPhase) {
+    const clrR2 = BOSS_PHASE_BULLET_CLEAR_R * BOSS_PHASE_BULLET_CLEAR_R;
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const pr = this.projectiles[i];
+      if (!pr.fromPlayer && ((pr.x - boss.x) ** 2 + (pr.y - boss.y) ** 2) <= clrR2) {
+        this.projectiles.splice(i, 1);
+      }
+    }
+    this.shake = Math.max(this.shake, 18);
+    this.addRing(boss.x, boss.y, 260, '#f43f5e', 0.55, 8);
+    this.addFlash(boss.x, boss.y, 240, '#fb923c', 0.35);
+    this.spawnParticles(boss.x, boss.y, 28, '#fb923c', 60, 260, 4, 10, 0.25, 0.7);
+    this._stampDebrisClutter(boss.x, boss.y, 5);
+    const label = newPhase === 2 ? 'PHASE 2 — ARMOR BREACHED!' : 'PHASE 3 — OVERDRIVE CORE!';
+    this.addPopup(boss.x, boss.y - 68, label, '#fde047', 1.55);
+    this.emit('sfx', 'boss_phase');
+    this.emit('toast', this.mission.bossName + ': ' + label);
+    this.emitFx({ kind: 'boss_phase', id: boss.id, phase: newPhase, x: Math.round(boss.x), y: Math.round(boss.y) });
+    this._pushDelta({ k: 'bp', id: boss.id, ph: newPhase, x: Math.round(boss.x), y: Math.round(boss.y) });
   }
 
   damagePlayer(p, rawDmg, srcX = null, srcY = null) {
@@ -1267,12 +1490,14 @@ class OutpostSim {
       angle: ang, heavy: p.vehicle === 'tank', archetype: arch, weaponLv: lv,
     });
 
+    p.primaryShotCount = (p.primaryShotCount || 0) + 1;
     const addProj = (opts) => {
       this.projectiles.push(Object.assign({
         id: this.nextEntId++,
         fromPlayer: true,
         ownerSlot: p.slot,
         isAir: v.isAir,
+        hitsGroundStructures: false,
         isHeavy: false,
         archetype: arch,
         weaponLv: lv,
@@ -1307,14 +1532,14 @@ class OutpostSim {
         const side = w === 0 ? -1 : 1;
         const wx = p.x + perpX * (side * 44) - cos * 12;
         const wy = p.y + perpY * (side * 44) - sin * 12;
-        addProj({ x: wx, y: wy, dmg: 15, color: '#38bdf8', radius: 4 });
+        addProj({ x: wx, y: wy, dmg: 18, color: '#38bdf8', radius: 5, hitsGroundStructures: true, kind: 'a2g_rocket' });
       }
       if (p.mods.hellfire && (this.tick % 3 === 0)) {
         this.emit('sfx', 'missile');
         addProj({
           x: p.x + perpX * 14, y: p.y + perpY * 14,
           vx: cos * 520, vy: sin * 520,
-          dmg: 46, radius: 7, splash: 65, homing: true, isHeavy: true, life: 1.8, color: '#fb7185', kind: 'missile',
+          dmg: 46, radius: 7, splash: 65, homing: true, isHeavy: true, hitsGroundStructures: true, life: 1.8, color: '#fb7185', kind: 'missile',
         });
       }
     } else if (p.vehicle === 'vtol') {
@@ -1340,7 +1565,7 @@ class OutpostSim {
           addProj({
             x: p.x + perpX * (side * 16), y: p.y + perpY * (side * 16),
             vx: Math.cos(a) * 560, vy: Math.sin(a) * 560,
-            dmg: 28, radius: 5, splash: 45, homing: true, isHeavy: true, life: 1.5, color: '#c084fc', kind: 'missile',
+            dmg: 28, radius: 5, splash: 45, homing: true, isHeavy: true, hitsGroundStructures: true, life: 1.5, color: '#c084fc', kind: 'missile',
           });
         }
       }
@@ -1352,6 +1577,7 @@ class OutpostSim {
       if (isSiege) {
         // v0.4.0 Deterministic ballistic arcing Siege Mortar (skips walls in flight, ground-only splash)
         this.emit('sfx', 'mortar');
+        this._spawnCasingClutter(p.x, p.y, ang);
         const inp = this.inputs[p.slot] || { aimX: p.x + cos * 440, aimY: p.y + sin * 440 };
         let dx = (inp.aimX != null ? inp.aimX : (p.x + cos * 440)) - p.x;
         let dy = (inp.aimY != null ? inp.aimY : (p.y + sin * 440)) - p.y;
@@ -1474,97 +1700,184 @@ class OutpostSim {
   triggerPlayerSpecial(p) {
     const v = VEHICLES[p.vehicle];
     if (p.vehicle === 'mech' && p.overheatTimer > 0) return false;
-    if (p.specialCd > 0 && p.specialCharges <= 0) return false;
-    if (p.specialCd > 0) p.specialCharges--;
+    if (p.specialCharges <= 0 || p.specialCd > 0) return false;
+    p.specialCharges--;
     p.specialCd = v.specialCd;
 
+    const superId = (p.vehicle === 'tank') ? (p.tankLoadout || 'tank_mortar') : (p.superId || v.defaultSuper);
+    const sDef = SUPER_WEAPONS[superId] || SUPER_WEAPONS[v.defaultSuper];
+
     if (p.vehicle === 'heli') {
-      const bx = p.x + Math.cos(p.aimAngle) * 75;
-      const by = p.y + Math.sin(p.aimAngle) * 75;
-      this.explode(bx, by, 240, 180, p.slot, true, '#facc15');
-      this.projectiles = this.projectiles.filter(pr => pr.fromPlayer || Math.hypot(pr.x - bx, pr.y - by) > 290);
-      this.addPopup(bx, by - 36, 'CARPET BOMB!', '#facc15', 1.4);
+      this.emit('sfx', 'missile');
+      const count = (sDef && sDef.count) || 8;
+      for (let k = 0; k < count; k++) {
+        const a = p.aimAngle + (k - (count - 1) / 2) * 0.17;
+        this.projectiles.push({
+          id: this.nextEntId++,
+          fromPlayer: true, ownerSlot: p.slot, isAir: true,
+          hitsGroundStructures: true, isHeavy: true, isSuper: true,
+          x: p.x + Math.cos(a) * 20, y: p.y + Math.sin(a) * 20,
+          vx: Math.cos(a) * 580, vy: Math.sin(a) * 580,
+          dmg: (sDef && sDef.dmg) || 95, radius: 7,
+          splash: (sDef && sDef.splashR) || 72,
+          stunDur: (sDef && sDef.stunDur) || 1.0,
+          homing: true, homingTurn: 9.0, life: 2.1,
+          color: '#fb7185', kind: 'hellfire',
+        });
+      }
+      this.projectiles = this.projectiles.filter(pr => pr.fromPlayer || Math.hypot(pr.x - p.x, pr.y - p.y) > 220);
+      this.addPopup(p.x, p.y - 38, 'HELLFIRE BARRAGE!', '#fb7185', 1.4);
+      this.emitFx({ kind: 'super_hellfire_launch', slot: p.slot, x: Math.round(p.x), y: Math.round(p.y), angle: p.aimAngle });
       if (p.mods.napalm) {
-        for (let k = 0; k < 5; k++) {
-          const a = (k / 5) * Math.PI * 2;
-          this.explode(bx + Math.cos(a) * 110, by + Math.sin(a) * 110, 110, 88, p.slot, true, '#f97316');
+        const bx = p.x + Math.cos(p.aimAngle) * 110, by = p.y + Math.sin(p.aimAngle) * 110;
+        for (let k = 0; k < 4; k++) {
+          const a = (k / 4) * Math.PI * 2;
+          this.explode(bx + Math.cos(a) * 90, by + Math.sin(a) * 90, 95, 72, p.slot, true, '#f97316', 0, { isSuper: true });
         }
       }
     } else if (p.vehicle === 'vtol') {
       this.emit('sfx', 'missile');
       const vCfg = CLASS_ABILITIES.vtol.resource;
-      const sCfg = CLASS_ABILITIES.vtol.special;
       const lockedTargets = (p.locks || [])
         .map(id => this.enemies.find(e => e.id === id))
         .filter(Boolean);
-
       if (lockedTargets.length > 0) {
         for (let k = 0; k < lockedTargets.length; k++) {
           const tgt = lockedTargets[k];
           tgt.paintTimer = Math.max(tgt.paintTimer, vCfg.paintDur);
           tgt.paintedBy = p.slot;
-          const a = p.aimAngle + (k - (lockedTargets.length - 1) / 2) * 0.22;
+          const a = p.aimAngle + (k - (lockedTargets.length - 1) / 2) * 0.20;
           this.projectiles.push({
             id: this.nextEntId++,
-            fromPlayer: true, ownerSlot: p.slot, isAir: true, isHeavy: true,
+            fromPlayer: true, ownerSlot: p.slot, isAir: true,
+            hitsGroundStructures: true, isHeavy: true, isSuper: true,
             x: p.x + Math.cos(a) * 20, y: p.y + Math.sin(a) * 20,
             vx: Math.cos(a) * 620, vy: Math.sin(a) * 620,
-            dmg: Math.round(54 * sCfg.lockBonusMult), radius: 7, splash: 65,
-            homing: true, homingTurn: sCfg.homingTurn, targetId: tgt.id, life: 2.2,
+            dmg: 68, radius: 7, splash: 65,
+            homing: true, homingTurn: 12.0, targetId: tgt.id, life: 2.2,
             color: '#a78bfa', kind: 'missile',
           });
         }
-        this.addPopup(p.x, p.y - 36, 'LOCK SALVO ×' + lockedTargets.length + '!', '#a78bfa', 1.35);
-      } else {
-        for (let k = 0; k < 6; k++) {
-          const a = p.aimAngle + (k - 2.5) * 0.24;
-          this.projectiles.push({
-            id: this.nextEntId++,
-            fromPlayer: true, ownerSlot: p.slot, isAir: true, isHeavy: true,
-            x: p.x + Math.cos(a) * 20, y: p.y + Math.sin(a) * 20,
-            vx: Math.cos(a) * 580, vy: Math.sin(a) * 580,
-            dmg: 54, radius: 7, splash: 65, homing: true, life: 2.0,
-            color: '#a78bfa', kind: 'missile',
-          });
-        }
-        this.addPopup(p.x, p.y - 36, 'MISSILE BARRAGE!', '#a78bfa', 1.3);
       }
+      const inp = this.inputs[p.slot] || { aimX: p.x + Math.cos(p.aimAngle) * 340, aimY: p.y + Math.sin(p.aimAngle) * 340 };
+      let dx = (inp.aimX != null ? inp.aimX : (p.x + Math.cos(p.aimAngle) * 340)) - p.x;
+      let dy = (inp.aimY != null ? inp.aimY : (p.y + Math.sin(p.aimAngle) * 340)) - p.y;
+      let dist = Math.hypot(dx, dy);
+      if (dist < 40) { dx = Math.cos(p.aimAngle) * 340; dy = Math.sin(p.aimAngle) * 340; dist = 340; }
+      const clamped = Math.min(520, dist);
+      const tx = clamp(p.x + (dx / dist) * clamped, 60, this.worldW - 60);
+      const ty = clamp(p.y + (dy / dist) * clamped, 80, this.worldH - 80);
+      const flightTicks = 42;
+      this.projectiles.push({
+        id: this.nextEntId++,
+        fromPlayer: true, ownerSlot: p.slot, isAir: true,
+        hitsGroundStructures: true, isHeavy: true, isSuper: true,
+        isClusterCanister: true,
+        kind: 'cluster_canister',
+        startX: p.x, startY: p.y, targetX: tx, targetY: ty,
+        x: p.x, y: p.y, z: 0, vx: 0, vy: 0,
+        t0: this.tick, flightTicks, arcT: 0, peakH: 130,
+        dmg: (sDef && sDef.primaryDmg) || 300,
+        splashR: (sDef && sDef.primaryR) || 190,
+        bomblets: (sDef && sDef.bomblets) || 14,
+        bombletDmg: (sDef && sDef.bombletDmg) || 70,
+        bombletR: (sDef && sDef.bombletR) || 85,
+        radius: 11, life: 1.5, color: '#c084fc', homing: false,
+      });
+      this.addPopup(p.x, p.y - 38, lockedTargets.length > 0 ? ('CLUSTER + LOCK ×' + lockedTargets.length + '!') : 'CLUSTER BOMB!', '#c084fc', 1.4);
       if (p.mods.emp) {
         this.emit('sfx', 'emp');
         this.addRing(p.x, p.y, 350, '#60a5fa', 0.5, 9);
-        this.addFlash(p.x, p.y, 340, '#60a5fa', 0.35);
         for (const e of this.enemies) {
           if (Math.hypot(e.x - p.x, e.y - p.y) <= 350) {
             e.stunTimer = 4.0;
-            this.damageEnemy(e, 68, p.slot, { isHeavy: true });
+            this.damageEnemy(e, 68, p.slot, { isHeavy: true, isSuper: true });
           }
         }
-        this.addPopup(p.x, p.y - 60, 'EMP NOVA!', '#60a5fa', 1.4);
       }
     } else if (p.vehicle === 'tank') {
-      const tx = p.x + Math.cos(p.aimAngle) * 140;
-      const ty = p.y + Math.sin(p.aimAngle) * 140;
-      this.explode(tx, ty, 205, 195, p.slot, true, '#fb923c');
-      this.addRing(p.x, p.y, 140, '#4ade80', 0.35, 6);
-      this.addPopup(tx, ty - 34, 'SIEGE BLAST!', '#fb923c', 1.35);
-    } else if (p.vehicle === 'mech') {
-      const mCfg = CLASS_ABILITIES.mech.resource;
-      const hotMult = p.heat >= mCfg.hotThresh ? mCfg.hotDmgMult : 1.0;
-      this.emit('sfx', 'missile');
-      const count = p.mods.salvo6 ? 8 : 6;
-      for (let k = 0; k < count; k++) {
-        const a = p.aimAngle + (k - (count - 1) / 2) * 0.16;
+      if (superId === 'tank_aa') {
+        this.emit('sfx', 'super_aa');
+        const airTargets = this.enemies
+          .filter(e => e.isAir)
+          .sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y));
+        const count = (sDef && sDef.count) || 2;
+        for (let k = 0; k < count; k++) {
+          const tgt = airTargets[k % Math.max(1, airTargets.length)] || null;
+          const a = p.aimAngle + (k === 0 ? -0.18 : 0.18);
+          this.projectiles.push({
+            id: this.nextEntId++,
+            fromPlayer: true, ownerSlot: p.slot, isAir: true,
+            hitsGroundStructures: false, isHeavy: true, isSuper: true,
+            preferAir: true, airMult: (sDef && sDef.airMult) || 1.75,
+            targetId: tgt ? tgt.id : null,
+            x: p.x + Math.cos(a) * 24, y: p.y + Math.sin(a) * 24,
+            vx: Math.cos(a) * 680, vy: Math.sin(a) * 680,
+            dmg: (sDef && sDef.dmg) || 320, radius: 9,
+            splash: (sDef && sDef.splashR) || 120,
+            homing: true, homingTurn: 11.0, life: 2.6,
+            color: '#38bdf8', kind: 'aa_missile',
+          });
+        }
+        this.addPopup(p.x, p.y - 38, 'HEAVY AA MISSILE!', '#38bdf8', 1.4);
+        this.emitFx({ kind: 'super_aa_launch', slot: p.slot, x: Math.round(p.x), y: Math.round(p.y), angle: p.aimAngle });
+      } else {
+        this.emit('sfx', 'mortar');
+        this._spawnCasingClutter(p.x, p.y, p.aimAngle);
+        const inp = this.inputs[p.slot] || { aimX: p.x + Math.cos(p.aimAngle) * 420, aimY: p.y + Math.sin(p.aimAngle) * 420 };
+        let dx = (inp.aimX != null ? inp.aimX : (p.x + Math.cos(p.aimAngle) * 420)) - p.x;
+        let dy = (inp.aimY != null ? inp.aimY : (p.y + Math.sin(p.aimAngle) * 420)) - p.y;
+        let dist = Math.hypot(dx, dy);
+        if (dist < 40) { dx = Math.cos(p.aimAngle) * 420; dy = Math.sin(p.aimAngle) * 420; dist = 420; }
+        const clamped = clamp(dist, 160, 760);
+        const tx = clamp(p.x + (dx / dist) * clamped, 50, this.worldW - 50);
+        const ty = clamp(p.y + (dy / dist) * clamped, 50, this.worldH - 50);
+        const flightTicks = clamp(Math.round((clamped / 560) * 60), 36, 76);
+        const peakH = clamp(95 + clamped * 0.22, 95, 220);
+        const splashR = (sDef && sDef.splashR) || 210;
         this.projectiles.push({
           id: this.nextEntId++,
-          fromPlayer: true, ownerSlot: p.slot, isAir: false, isHeavy: true,
-          x: p.x + Math.cos(a) * 22, y: p.y + Math.sin(a) * 22,
-          vx: Math.cos(a) * 590, vy: Math.sin(a) * 590,
-          dmg: 50 * hotMult, radius: 7, splash: 68, homing: !!p.mods.salvo6, life: 1.8,
-          color: '#f87171', kind: 'missile',
+          fromPlayer: true, ownerSlot: p.slot, isAir: false,
+          isHeavy: true, isSuper: true, isMortar: true, groundOnly: true, hitsGroundStructures: true,
+          kind: 'mortar',
+          startX: p.x, startY: p.y, sx: p.x, sy: p.y,
+          targetX: tx, targetY: ty, tx, ty,
+          x: p.x, y: p.y, z: 0, vx: 0, vy: 0,
+          t0: this.tick, flightTicks, arcT: 0, u: 0,
+          peakH, peakZ: peakH,
+          dmg: (sDef && sDef.dmg) || 520,
+          radius: 13, splash: splashR, splashR, blastR: splashR,
+          life: (flightTicks / 60) + 0.5, color: '#fb923c', homing: false,
         });
+        this.addPopup(p.x, p.y - 38, 'SUPER SIEGE MORTAR!', '#fb923c', 1.4);
       }
-      this._addMechHeat(p, mCfg.salvoHeat);
-      this.addPopup(p.x, p.y - 36, 'ROCKET SALVO!', '#f87171', 1.3);
+    } else if (p.vehicle === 'mech') {
+      const mCfg = CLASS_ABILITIES.mech.resource;
+      this.emit('sfx', 'plasma_beam');
+      const dur = (sDef && sDef.dur) || 1.8;
+      const len = (sDef && sDef.length) || 900;
+      const width = (sDef && sDef.width) || 56;
+      const dps = (sDef && sDef.dps) || 420;
+      const beam = {
+        id: this.nextEntId++,
+        ownerSlot: p.slot,
+        x: p.x, y: p.y,
+        angle: p.aimAngle,
+        length: len, width, dps,
+        rem: dur, dur,
+        scorchCd: 0,
+      };
+      this.activeBeams.push(beam);
+      this._addMechHeat(p, (sDef && sDef.heatCost) || mCfg.beamHeat || 55);
+      this.shake = Math.max(this.shake, 14);
+      this.addPopup(p.x, p.y - 40, 'GIANT PLASMA BEAM!', '#67e8f9', 1.45);
+      this.emitFx({
+        kind: 'super_plasma_beam', slot: p.slot,
+        x: Math.round(p.x), y: Math.round(p.y),
+        x1: Math.round(p.x + Math.cos(p.aimAngle) * len),
+        y1: Math.round(p.y + Math.sin(p.aimAngle) * len),
+        r: width, angle: p.aimAngle,
+      });
     }
     return true;
   }
@@ -1607,11 +1920,16 @@ class OutpostSim {
     }
 
     this._processFuseQueue();
+    this._drainSpawnQueue(dt);
     this._updatePlayers(dt);
     this._updateMines(dt);
+    this._updateTrains(dt);
     this._updateEnemies(dt);
+    this._updateActiveBeams(dt);
+    this._updatePendingClusters(dt);
     this._updateProjectiles(dt);
     this._updatePickups(dt);
+    this._updateClutter(dt);
     this._updateVisuals(dt);
     this._updateCorridorDirector(dt);
   }
@@ -2046,6 +2364,32 @@ class OutpostSim {
               this._pushDelta({ k: 'cp', y: pad.y, name: pad.name });
             }
             if (p.hp < p.maxHp) p.hp = Math.min(p.maxHp, p.hp + 20 * dt);
+            if (p.padUpgradeCd > 0) p.padUpgradeCd = Math.max(0, p.padUpgradeCd - dt);
+            if (p.padUpgradeCd <= 0 && (p.scrap || 0) >= 40) {
+              let pick = null;
+              for (const uid of SALVAGE_UPGRADE_ORDER) {
+                const uDef = SALVAGE_UPGRADES[uid];
+                const lv = (p.upgrades && p.upgrades[uid]) || 0;
+                if (lv < uDef.maxLv && p.scrap >= uDef.cost) {
+                  if (!pick || lv < ((p.upgrades && p.upgrades[pick.id]) || 0)) pick = uDef;
+                }
+              }
+              if (pick) {
+                p.scrap -= pick.cost;
+                if (!p.upgrades) p.upgrades = { phase_shield: 0, turret_pod: 0, missile_pod: 0 };
+                p.upgrades[pick.id] = (p.upgrades[pick.id] || 0) + 1;
+                p.padUpgradeCd = 1.2;
+                if (pick.id === 'phase_shield') {
+                  p.maxShield = Math.max(p.maxShield, 120 + p.upgrades.phase_shield * pick.shieldBonus);
+                  p.shield = Math.min(p.maxShield, p.shield + pick.shieldBonus);
+                }
+                this.emit('sfx', 'supply_upgrade');
+                this.addRing(p.x, p.y, 90, pick.color, 0.42, 5);
+                this.addPopup(p.x, p.y - 44, pick.name + ' LV' + p.upgrades[pick.id] + '!', pick.color, 1.35);
+                this.emit('toast', 'SUPPLY PAD UPGRADE: ' + pick.name + ' LV' + p.upgrades[pick.id] + '!');
+                this.emitFx({ kind: 'supply_upgrade', slot: p.slot, upgradeId: pick.id, lv: p.upgrades[pick.id], x: Math.round(p.x), y: Math.round(p.y) });
+              }
+            }
             if (inp.swap && !this._prevSwap[p.slot]) {
               const nextIdx = (VEHICLE_ORDER.indexOf(p.vehicle) + 1) % VEHICLE_ORDER.length;
               this.switchPlayerVehicle(p.slot, VEHICLE_ORDER[nextIdx]);
@@ -2075,6 +2419,65 @@ class OutpostSim {
           vx: Math.cos(a) * 760, vy: Math.sin(a) * 760,
           dmg: 10, radius: 3, life: 0.75, color: '#fde047', splash: 0, homing: false, kind: 'bullet',
         });
+      }
+
+      if (p.turretPodCd > 0) p.turretPodCd = Math.max(0, p.turretPodCd - dt);
+      if (p.missilePodCd > 0) p.missilePodCd = Math.max(0, p.missilePodCd - dt);
+      if (p.upgrades && p.upgrades.turret_pod > 0 && p.turretPodCd <= 0) {
+        let best = null, bestD = 430;
+        for (const e of this.enemies) {
+          const d = Math.hypot(e.x - p.x, e.y - p.y);
+          if (d < bestD) { bestD = d; best = e; }
+        }
+        if (best) {
+          const uDef = SALVAGE_UPGRADES.turret_pod;
+          p.turretPodCd = uDef.fireRate / (1 + (p.upgrades.turret_pod - 1) * 0.35);
+          const a = Math.atan2(best.y - p.y, best.x - p.x);
+          this.projectiles.push({
+            id: this.nextEntId++, fromPlayer: true, ownerSlot: p.slot,
+            isAir: v.isAir, hitsGroundStructures: false, isHeavy: false,
+            x: p.x + Math.cos(a) * 18, y: p.y + Math.sin(a) * 18,
+            vx: Math.cos(a) * 760, vy: Math.sin(a) * 760,
+            dmg: uDef.dmg * p.upgrades.turret_pod, radius: 4, life: 0.9,
+            color: '#fbbf24', splash: 0, homing: false, kind: 'bullet',
+          });
+        }
+      }
+      if (p.upgrades && p.upgrades.missile_pod > 0 && p.missilePodCd <= 0) {
+        let best = null, bestD = 520;
+        for (const e of this.enemies) {
+          if (e.isAir) continue;
+          const d = Math.hypot(e.x - p.x, e.y - p.y);
+          if (d < bestD) { bestD = d; best = e; }
+        }
+        if (best) {
+          const uDef = SALVAGE_UPGRADES.missile_pod;
+          p.missilePodCd = uDef.fireRate / (1 + (p.upgrades.missile_pod - 1) * 0.35);
+          const a = Math.atan2(best.y - p.y, best.x - p.x);
+          this.projectiles.push({
+            id: this.nextEntId++, fromPlayer: true, ownerSlot: p.slot,
+            isAir: v.isAir, hitsGroundStructures: true, isHeavy: true,
+            x: p.x + Math.cos(a) * 20, y: p.y + Math.sin(a) * 20,
+            vx: Math.cos(a) * 560, vy: Math.sin(a) * 560,
+            dmg: uDef.dmg * p.upgrades.missile_pod, radius: 6, life: 1.5,
+            color: '#f97316', splash: 55, homing: true, targetId: best.id, kind: 'a2g_rocket',
+          });
+        }
+      }
+      if (!isAirNow && this.trains.length) {
+        for (const tr of this.trains) {
+          if (!tr.active) continue;
+          if (p.x >= tr.underpassX && p.x <= tr.underpassX + tr.underpassW) continue;
+          for (const car of tr.cars) {
+            if (car.state === 'wrecked' || car.state === 'derailed' || car.hp <= 0) continue;
+            const rx = car.x - car.w * 0.5, ry = car.y - car.h * 0.5;
+            if (resolveCircleRect(p, v.radius, rx, ry, car.w, car.h)) {
+              if (Math.abs(tr.vx) > 40 && p.invuln <= 0) {
+                this.damagePlayer(p, 22, car.x, car.y);
+              }
+            }
+          }
+        }
       }
 
       if (p.vehicle === 'mech' && p.mods.tesla && p.teslaCd <= 0 && p.overheatTimer <= 0) {
@@ -2116,6 +2519,22 @@ class OutpostSim {
       if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt);
       if (e.recoilOffset > 0) e.recoilOffset = e.recoilOffset > 0.005 ? e.recoilOffset * Math.exp(-12 * dt) : 0;
       if (e.wakeTimer > 0) e.wakeTimer = Math.max(0, e.wakeTimer - dt);
+      if (e.isBoss) {
+        e.phaseTimer = (e.phaseTimer || 0) + dt;
+        if (e.phaseTransitionTimer > 0) {
+          e.phaseTransitionTimer = Math.max(0, e.phaseTransitionTimer - dt);
+          e.telegraph = null;
+          continue;
+        }
+      }
+      if (!e.isBoss && !e.isMiniBoss && e.type !== 'convoy' && e.domain !== 'water') {
+        let maxPY = -1e9;
+        for (const pl of this.players) { if (pl.alive && pl.y > maxPY) maxPY = pl.y; }
+        if (maxPY > -1e8 && e.y > maxPY + (typeof ENEMY_RETIRE_DIST !== 'undefined' ? ENEMY_RETIRE_DIST : 1400)) {
+          this.enemies.splice(ei, 1);
+          continue;
+        }
+      }
       if (e.paintTimer > 0) {
         e.paintTimer = Math.max(0, e.paintTimer - dt);
         if (e.paintTimer <= 0) e.paintedBy = -1;
@@ -2135,6 +2554,76 @@ class OutpostSim {
       if (e.staggerTimer > 0) {
         e.staggerTimer = Math.max(0, e.staggerTimer - dt);
         e.telegraph = null;
+        continue;
+      }
+
+      if (e.domain === 'water') {
+        e.sleeping = false;
+        const wz = this.waterZones[e.waterZoneIdx] || this.waterZones.find(z => z.isCoast) || null;
+        let nearest = null, bestD = 1e9;
+        for (const pl of this.players) {
+          if (!pl.alive) continue;
+          const d = Math.hypot(pl.x - e.x, pl.y - e.y);
+          if (d < bestD) { bestD = d; nearest = pl; }
+        }
+        e.wavePhase = (e.wavePhase || 0) + dt * 2.2;
+        if (wz) {
+          const pad = Math.min(e.radius + 10, wz.w * 0.4);
+          const minX = wz.x + pad, maxX = wz.x + wz.w - pad;
+          const minY = wz.y + pad, maxY = wz.y + wz.h - pad;
+          if (e.isFrigate && nearest && bestD < 680) {
+            const dy = clamp(nearest.y - e.y, -t.speed, t.speed);
+            e.vy = dy * 0.55;
+            e.vx = Math.sin(e.wavePhase * 0.5) * 18;
+          } else {
+            e.vy = e.patrolDir * t.speed;
+            e.vx = Math.sin(e.wavePhase) * 36;
+          }
+          e.x = clamp(e.x + e.vx * dt, minX, maxX);
+          e.y = clamp(e.y + e.vy * dt, minY, maxY);
+          if (e.y <= minY + 4) e.patrolDir = 1;
+          else if (e.y >= maxY - 4) e.patrolDir = -1;
+        }
+        e.hullAngle = e.vy >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+        e.angle = e.hullAngle;
+        if (nearest) {
+          e.turretAngle = Math.atan2(nearest.y - e.y, nearest.x - e.x);
+          e.fireCd -= dt;
+          const enProjs = this.projectiles.reduce((a, pr) => a + (pr.fromPlayer ? 0 : 1), 0);
+          if (bestD <= t.range && e.fireCd <= 0 && enProjs < ENEMY_PROJ_CAP) {
+            e.fireCd = t.fireRate;
+            const shells = e.isFrigate ? 3 : 2;
+            for (let k = 0; k < shells; k++) {
+              const a = e.turretAngle + (k - (shells - 1) * 0.5) * 0.16;
+              this.projectiles.push({
+                id: this.nextEntId++, fromPlayer: false, ownerSlot: -1,
+                isAir: false, isHeavy: e.isFrigate,
+                x: e.x + Math.cos(a) * (e.radius * 0.7), y: e.y + Math.sin(a) * (e.radius * 0.7),
+                vx: Math.cos(a) * t.projSpeed, vy: Math.sin(a) * t.projSpeed,
+                dmg: t.dmg, radius: e.isFrigate ? 6 : 5, splash: e.isFrigate ? 40 : 0,
+                life: 2.2, color: '#38bdf8', kind: 'shell',
+              });
+            }
+          }
+          if (e.subsystems && bestD <= t.range + 60 && enProjs < ENEMY_PROJ_CAP) {
+            for (const sb of e.subsystems) {
+              if (sb.destroyed) continue;
+              sb.turretAngle = Math.atan2(nearest.y - (e.y + sb.oy), nearest.x - (e.x + sb.ox));
+              sb.fireCd -= dt;
+              if (sb.fireCd <= 0) {
+                sb.fireCd = sb.fireRate || 1.5;
+                this.projectiles.push({
+                  id: this.nextEntId++, fromPlayer: false, ownerSlot: -1,
+                  isAir: false, isHeavy: false,
+                  x: e.x + sb.ox, y: e.y + sb.oy,
+                  vx: Math.cos(sb.turretAngle) * (sb.projSpeed || 460),
+                  vy: Math.sin(sb.turretAngle) * (sb.projSpeed || 460),
+                  dmg: sb.dmg || 16, radius: 5, splash: 0, life: 2.0, color: '#f97316', kind: 'bullet',
+                });
+              }
+            }
+          }
+        }
         continue;
       }
 
@@ -2258,6 +2747,30 @@ class OutpostSim {
         e.telegraph = null;
       }
 
+      if ((e.isBoss || e.isMiniBoss) && e.subsystems && target && bestD <= t.range + 100) {
+        const enProjsNow = this.projectiles.reduce((a, pr) => a + (pr.fromPlayer ? 0 : 1), 0);
+        if (enProjsNow < ENEMY_PROJ_CAP) {
+          for (const sb of e.subsystems) {
+            if (sb.destroyed) continue;
+            const sx = e.x + sb.ox, sy = e.y + sb.oy;
+            sb.turretAngle = Math.atan2(target.y - sy, target.x - sx);
+            sb.fireCd = (sb.fireCd != null ? sb.fireCd : 1.0) - dt;
+            if (sb.fireCd <= 0) {
+              const phaseSpeedup = e.isBoss ? (1 - (e.phase - 1) * 0.14) : 1.0;
+              sb.fireCd = Math.max(0.55, (sb.fireRate || 1.6) * phaseSpeedup);
+              this.projectiles.push({
+                id: this.nextEntId++, fromPlayer: false, ownerSlot: -1,
+                isAir: e.isAir, isHeavy: false,
+                x: sx + Math.cos(sb.turretAngle) * 14, y: sy + Math.sin(sb.turretAngle) * 14,
+                vx: Math.cos(sb.turretAngle) * (sb.projSpeed || 460),
+                vy: Math.sin(sb.turretAngle) * (sb.projSpeed || 460),
+                dmg: sb.dmg || 16, radius: 5, splash: 0, life: 2.2, color: '#fb923c', kind: 'bullet',
+              });
+            }
+          }
+        }
+      }
+
       if (e.fireCd <= 0 && bestD <= t.range) {
         let rateMult = 1.0;
         if (e.isBoss && e.type === 'boss_goliath' && e.subsystems) {
@@ -2322,6 +2835,32 @@ class OutpostSim {
   _updateProjectiles(dt) {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const pr = this.projectiles[i];
+      if (pr.isClusterCanister || pr.kind === 'cluster_canister') {
+        const u = clamp((this.tick - pr.t0) / Math.max(1, pr.flightTicks), 0, 1);
+        pr.arcT = u;
+        pr.x = pr.startX + (pr.targetX - pr.startX) * u;
+        pr.y = pr.startY + (pr.targetY - pr.startY) * u;
+        pr.z = 4 * (pr.peakH || 130) * u * (1 - u);
+        if (u >= 1) {
+          this.explode(pr.targetX, pr.targetY, pr.splashR || 190, pr.dmg || 300, pr.ownerSlot, true, '#c084fc', 0, { isSuper: true });
+          const count = pr.bomblets || 14;
+          for (let b = 0; b < count; b++) {
+            const ox = (this.rng() - 0.5) * 480;
+            const oy = (this.rng() - 0.5) * 260;
+            this.pendingClusters.push({
+              x: clamp(pr.targetX + ox, 50, this.worldW - 50),
+              y: clamp(pr.targetY + oy, 50, this.worldH - 50),
+              delay: 0.08 + (b / count) * 0.95,
+              r: pr.bombletR || 85,
+              dmg: pr.bombletDmg || 70,
+              ownerSlot: pr.ownerSlot,
+            });
+          }
+          this.emitFx({ kind: 'super_cluster_split', slot: pr.ownerSlot, x: Math.round(pr.targetX), y: Math.round(pr.targetY), r: pr.splashR || 190 });
+          this.projectiles.splice(i, 1);
+        }
+        continue;
+      }
       if (pr.isMortar || pr.kind === 'mortar') {
         const u = clamp((this.tick - pr.t0) / Math.max(1, pr.flightTicks), 0, 1);
         pr.arcT = u;
@@ -2330,7 +2869,7 @@ class OutpostSim {
         pr.y = pr.startY + (pr.targetY - pr.startY) * u;
         pr.z = 4 * pr.peakH * u * (1 - u);
         if (u >= 1) {
-          this.explodeGround(pr.targetX, pr.targetY, pr.splashR || pr.splash || 120, pr.dmg, pr.ownerSlot, pr.color || '#fb923c');
+          this.explodeGround(pr.targetX, pr.targetY, pr.splashR || pr.splash || 120, pr.dmg, pr.ownerSlot, pr.color || '#fb923c', 0, { isSuper: !!pr.isSuper });
           this.projectiles.splice(i, 1);
         }
         continue;
@@ -2343,10 +2882,18 @@ class OutpostSim {
         let best = null;
         if (pr.targetId) best = this.enemies.find(e => e.id === pr.targetId) || null;
         if (!best) {
-          let bestD = 540;
+          let bestD = pr.preferAir ? 860 : 540;
           for (const e of this.enemies) {
+            if (pr.preferAir && !e.isAir) continue;
             const d = Math.hypot(e.x - pr.x, e.y - pr.y);
             if (d < bestD) { bestD = d; best = e; }
+          }
+          if (!best && pr.preferAir) {
+            bestD = 540;
+            for (const e of this.enemies) {
+              const d = Math.hypot(e.x - pr.x, e.y - pr.y);
+              if (d < bestD) { bestD = d; best = e; }
+            }
           }
         }
         if (best) {
@@ -2372,9 +2919,13 @@ class OutpostSim {
         for (let j = this.enemies.length - 1; j >= 0; j--) {
           const e = this.enemies[j];
           if (Math.hypot(e.x - pr.x, e.y - pr.y) <= e.radius + pr.radius) {
-            if (pr.splash > 0) this.explode(pr.x, pr.y, pr.splash, pr.dmg, pr.ownerSlot, true, pr.color);
+            const effDmg = (pr.airMult && e.isAir) ? Math.round(pr.dmg * pr.airMult) : pr.dmg;
+            if (pr.kind === 'aa_missile') {
+              this.emitFx({ kind: 'super_aa_burst', slot: pr.ownerSlot, x: Math.round(pr.x), y: Math.round(pr.y), r: pr.splash || 120 });
+            }
+            if (pr.splash > 0) this.explode(pr.x, pr.y, pr.splash, effDmg, pr.ownerSlot, true, pr.color, 0, { isSuper: !!pr.isSuper, stunDur: pr.stunDur || 0 });
             else {
-              this.damageEnemy(e, pr.dmg, pr.ownerSlot, { isHeavy: !!pr.isHeavy, hitX: pr.x, hitY: pr.y });
+              this.damageEnemy(e, effDmg, pr.ownerSlot, { isHeavy: !!pr.isHeavy, isSuper: !!pr.isSuper, hitX: pr.x, hitY: pr.y });
               this.spawnParticles(pr.x, pr.y, 4, pr.color, 30, 120, 2, 5, 0.12, 0.28);
             }
             hit = true;
@@ -2396,13 +2947,14 @@ class OutpostSim {
         }
       }
 
+      if (!hit && pr.fromPlayer && this.trains.length && this._hitTrainCars(pr)) {
+        hit = true;
+      }
       if (hit) { this.projectiles.splice(i, 1); continue; }
 
       for (const s of this._queryBandStructures(pr.y - 160, pr.y + 160)) {
         if (s.destroyed) continue;
-        // QA Fix: Air units (Heli / VTOL / air enemies) fly over building roofs — their shots pass over roofs
-        // instead of getting eaten by structures beneath them (still hit explosive silos/barrels/transformers!)
-        if (pr.isAir && s.kind !== 'explosive') continue;
+        if (pr.isAir && !pr.hitsGroundStructures && s.kind !== 'explosive') continue;
         if (pr.fromPlayer) {
           const owner = this.players.find(pl => pl.slot === pr.ownerSlot);
           if (owner && owner.insideBuildingId === s.id) continue;
@@ -2426,12 +2978,23 @@ class OutpostSim {
       pk.life -= dt;
       pk.bob += dt * 4;
       if (pk.life <= 0) { this.pickups.splice(i, 1); continue; }
+      if (pk.arcDur && pk.arcT < 1) {
+        pk.arcT = Math.min(1, pk.arcT + dt / pk.arcDur);
+        pk.x = pk.arcStartX + (pk.arcTargetX - pk.arcStartX) * pk.arcT;
+        pk.y = pk.arcStartY + (pk.arcTargetY - pk.arcStartY) * pk.arcT;
+        pk.z = 4 * 46 * pk.arcT * (1 - pk.arcT);
+      } else {
+        pk.z = 0;
+      }
+      const isScrap = pk.type === 'scrap';
       for (const p of this.players) {
         if (!p.alive) continue;
         const d = Math.hypot(p.x - pk.x, p.y - pk.y);
-        if (p.magnetTimer > 0 && d < 340 && d > 1) {
-          pk.x += ((p.x - pk.x) / d) * 330 * dt;
-          pk.y += ((p.y - pk.y) / d) * 330 * dt;
+        const pullR = p.magnetTimer > 0 ? 340 : (isScrap ? 95 : 0);
+        if (pullR > 0 && d < pullR && d > 1) {
+          const pullSpd = p.magnetTimer > 0 ? 330 : 210;
+          pk.x += ((p.x - pk.x) / d) * pullSpd * dt;
+          pk.y += ((p.y - pk.y) / d) * pullSpd * dt;
         }
         if (d <= VEHICLES[p.vehicle].radius + 22) {
           this.applyPowerup(p, pk.type);
@@ -2520,23 +3083,368 @@ class OutpostSim {
       if (!enc.triggered && minY <= enc.triggerY) {
         enc.triggered = true;
         for (const spec of enc.enemies) {
-          this.spawnEnemy(spec.type, spec.x, spec.y, spec);
+          const st = ENEMY_TYPES[spec.type];
+          const isPriority = !!(st && (st.isBoss || st.isMiniBoss)) || spec.type === 'convoy';
+          if (isPriority && !(spec.delay > 0)) {
+            this.spawnEnemy(spec.type, spec.x, spec.y, spec);
+          } else {
+            this.spawnQueue.push({
+              spawnAt: this.time + (spec.delay || 0),
+              spec,
+              priority: isPriority,
+            });
+          }
         }
-        if (enc.isMiniBossEncounter) {
+        if (enc.isMiniBoss || enc.isMiniBossEncounter) {
           this.miniBossSpawned = true;
           this.emit('sfx', 'bigboom');
-          if (enc.miniBossBanner) this.emit('toast', enc.miniBossBanner);
+          this.emit('toast', enc.miniBossBanner || ('MINI-BOSS: ' + this.mission.miniBossName + '!'));
         }
-        if (enc.isConvoyAmbush) {
+        if (enc.isConvoy || enc.isConvoyAmbush) {
           this.convoyActive = true;
           this.emit('sfx', 'convoy');
-          if (enc.convoyBanner) this.emit('toast', enc.convoyBanner);
+          this.emit('toast', enc.convoyBanner || 'CONVOY AMBUSH — INTERCEPT SUPPLY TRUCKS!');
         }
+      }
+    }
+
+    for (const tk of this.railTracks) {
+      if (!tk._triggered && minY <= tk.triggerY) {
+        tk._triggered = true;
+        this._spawnTrainFromTrack(tk);
       }
     }
 
     if (!this.bossSpawned && minY <= this.bossTriggerY) {
       this.spawnStageBoss();
+    }
+  }
+
+  _drainSpawnQueue(dt) {
+    if (!this.spawnQueue.length) return;
+    let awakeRegular = 0;
+    for (const e of this.enemies) {
+      if (!e.sleeping && !e.isBoss && !e.isMiniBoss && e.domain !== 'water' && e.type !== 'convoy') awakeRegular++;
+    }
+    let spawnedThisTick = 0;
+    for (let i = 0; i < this.spawnQueue.length && spawnedThisTick < 4; ) {
+      const item = this.spawnQueue[i];
+      if (item.spawnAt > this.time) { i++; continue; }
+      const t = ENEMY_TYPES[item.spec.type] || ENEMY_TYPES.jeep;
+      const exempt = t.isBoss || t.isMiniBoss || t.domain === 'water' || t.id === 'convoy';
+      if (!exempt && awakeRegular >= ENEMY_AWAKE_CAP) { i++; continue; }
+      this.spawnQueue.splice(i, 1);
+      this.spawnEnemy(item.spec.type, item.spec.x, item.spec.y, item.spec);
+      if (!exempt) awakeRegular++;
+      spawnedThisTick++;
+    }
+  }
+
+  _spawnTrainFromTrack(tk) {
+    const spacing = 164;
+    const cars = tk.cars.map((kind, idx) => {
+      const spec = TRAIN_CAR_SPECS[kind] || TRAIN_CAR_SPECS.twin;
+      return {
+        id: tk.id * 10 + idx + 1,
+        idx,
+        kind: spec.kind,
+        name: spec.name,
+        ox: -tk.dir * idx * spacing,
+        x: (tk.dir > 0 ? tk.x0 : tk.x1) - tk.dir * idx * spacing,
+        y: tk.y,
+        w: spec.w,
+        h: spec.h,
+        angle: tk.dir > 0 ? 0 : Math.PI,
+        dist: 0,
+        hp: spec.hp,
+        maxHp: spec.hp,
+        state: 'ok',
+        turretAngle: Math.PI * 0.5,
+        recoilOffset: 0,
+        fireCd: 0.8 + idx * 0.2,
+        escortsDropped: false,
+      };
+    });
+    const train = {
+      id: tk.id,
+      bridgeId: tk.bridgeId,
+      mode: tk.mode,
+      y: tk.y,
+      x: tk.dir > 0 ? tk.x0 : tk.x1,
+      x0: tk.x0,
+      x1: tk.x1,
+      dir: tk.dir,
+      speed: tk.speed,
+      vx: 0,
+      state: 'warning',
+      warningTimer: 2.6,
+      active: false,
+      underpassX: tk.underpassX,
+      underpassW: tk.underpassW,
+      cars,
+    };
+    this.trains.push(train);
+    this.train = train;
+    this.emit('sfx', 'train_horn');
+    this.emit('toast', 'WARNING: ARMORED TRAIN APPROACHING CROSSING!');
+    this.emitFx({ kind: 'train_warning', id: train.id, y: tk.y, dir: tk.dir });
+    return train;
+  }
+
+  _updateTrains(dt) {
+    let primary = null;
+    for (const tr of this.trains) {
+      if (tr.state === 'exited') continue;
+      if (tr.state === 'warning') {
+        tr.warningTimer = Math.max(0, tr.warningTimer - dt);
+        if (tr.warningTimer <= 0) {
+          tr.state = 'active';
+          tr.active = true;
+          tr.vx = tr.dir * tr.speed;
+          this.emit('sfx', 'train_horn');
+        }
+        primary = primary || tr;
+        continue;
+      }
+
+      const loco = tr.cars[0];
+      if (tr.state === 'active') {
+        if (!loco || loco.hp <= 0) {
+          tr.vx *= Math.max(0, 1 - dt * 1.8);
+          if (Math.abs(tr.vx) < 8) { tr.vx = 0; tr.state = 'derailed'; }
+        } else if (tr.mode === 'derail') {
+          const targetX = this.centerX + tr.dir * 380;
+          if ((tr.dir > 0 && tr.x >= targetX) || (tr.dir < 0 && tr.x <= targetX)) {
+            tr.vx = 0;
+            tr.state = 'halted';
+          } else {
+            tr.vx = tr.dir * tr.speed;
+          }
+        } else {
+          tr.vx = tr.dir * tr.speed;
+        }
+      } else if (tr.state === 'halted') {
+        const destroyedCount = tr.cars.filter(c => c.hp <= 0).length;
+        if ((!loco || loco.hp <= 0) && destroyedCount >= 3) {
+          tr.state = 'derailed';
+          this.emit('toast', 'SIEGE TRAIN DERAILED — BREACHES OPEN!');
+        }
+      }
+
+      tr.x += tr.vx * dt;
+      for (const car of tr.cars) {
+        car.x = tr.x + car.ox;
+        car.y = tr.y;
+        car.dist += Math.abs(tr.vx * dt);
+        if (car.recoilOffset > 0) car.recoilOffset = Math.max(0, car.recoilOffset - dt * 4);
+        if (car.hp <= 0) {
+          car.state = tr.state === 'derailed' ? 'derailed' : 'wrecked';
+          continue;
+        }
+        car.state = car.hp < car.maxHp * 0.5 ? 'damaged' : 'ok';
+        const spec = TRAIN_CAR_SPECS[car.kind];
+        if (!spec || spec.dmg <= 0) continue;
+        let nearest = null, bestD = 680;
+        for (const pl of this.players) {
+          if (!pl.alive) continue;
+          const d = Math.hypot(pl.x - car.x, pl.y - car.y);
+          if (d < bestD) { bestD = d; nearest = pl; }
+        }
+        if (nearest) {
+          car.turretAngle = Math.atan2(nearest.y - car.y, nearest.x - car.x);
+          car.fireCd -= dt;
+          const enProjs = this.projectiles.reduce((a, pr) => a + (pr.fromPlayer ? 0 : 1), 0);
+          if (car.fireCd <= 0 && enProjs < ENEMY_PROJ_CAP) {
+            car.fireCd = spec.fireRate;
+            car.recoilOffset = 1.0;
+            const shots = car.kind === 'twin' ? 2 : 1;
+            for (let s = 0; s < shots; s++) {
+              const a = car.turretAngle + (shots === 2 ? (s === 0 ? -0.1 : 0.1) : 0);
+              this.projectiles.push({
+                id: this.nextEntId++, fromPlayer: false, ownerSlot: -1,
+                isAir: false, isHeavy: !!spec.railgun,
+                x: car.x + Math.cos(a) * 28, y: car.y + Math.sin(a) * 28,
+                vx: Math.cos(a) * spec.projSpeed, vy: Math.sin(a) * spec.projSpeed,
+                dmg: spec.dmg, radius: spec.railgun ? 7 : 5, splash: spec.railgun ? 45 : 0,
+                life: 2.2, color: spec.railgun ? '#38bdf8' : '#f97316', kind: 'shell',
+              });
+            }
+          }
+          if (spec.dropsEscorts && !car.escortsDropped && car.x > 160 && car.x < this.worldW - 160) {
+            car.escortsDropped = true;
+            this.spawnQueue.push({ spawnAt: this.time + 0.1, spec: { type: 'jeep', x: clamp(car.x - 40, 120, this.worldW - 120), y: car.y + 80 } });
+            this.spawnQueue.push({ spawnAt: this.time + 0.4, spec: { type: 'jeep', x: clamp(car.x + 40, 120, this.worldW - 120), y: car.y + 80 } });
+          }
+        }
+      }
+
+      if (tr.mode === 'timed' && ((tr.dir > 0 && tr.x - 950 > tr.x1) || (tr.dir < 0 && tr.x + 950 < tr.x0))) {
+        tr.state = 'exited';
+        tr.active = false;
+      } else {
+        primary = primary || tr;
+      }
+    }
+    this.train = primary;
+  }
+
+  _hitTrainCars(pr) {
+    for (const tr of this.trains) {
+      if (!tr.active) continue;
+      for (const car of tr.cars) {
+        if (car.hp <= 0) continue;
+        if (circleRectHit(pr.x, pr.y, pr.radius, car.x - car.w * 0.5, car.y - car.h * 0.5, car.w, car.h)) {
+          if (pr.splash > 0) this.explode(pr.x, pr.y, pr.splash, pr.dmg, pr.ownerSlot, true, pr.color);
+          else this._damageTrainCar(tr, car, pr.dmg, pr.ownerSlot);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  _damageTrainSplash(x, y, radius, dmg, ownerSlot) {
+    for (const tr of this.trains) {
+      if (!tr.active) continue;
+      for (const car of tr.cars) {
+        if (car.hp <= 0) continue;
+        if (circleRectHit(x, y, radius, car.x - car.w * 0.5, car.y - car.h * 0.5, car.w, car.h)) {
+          this._damageTrainCar(tr, car, dmg * 0.85, ownerSlot);
+        }
+      }
+    }
+  }
+
+  _damageTrainCar(tr, car, amount, ownerSlot = -1) {
+    if (car.hp <= 0) return;
+    car.hp = Math.max(0, car.hp - amount);
+    this.spawnParticles(car.x, car.y, 4, '#fb923c', 30, 120, 2, 5, 0.12, 0.25);
+    if (car.hp > 0) return;
+
+    car.state = 'wrecked';
+    this.score += car.kind === 'loco' ? 900 : 450;
+    this.shake = Math.max(this.shake, 14);
+    this.addRing(car.x, car.y, 120, '#fb923c', 0.42, 6);
+    this.addFlash(car.x, car.y, 150, '#fb923c', 0.28);
+    this._stampDebrisClutter(car.x, car.y, 4);
+    this._spawnArcingScrap(car.x, car.y, 3);
+    this.emit('sfx', 'bigboom');
+    this.addPopup(car.x, car.y - 34, car.name.toUpperCase() + ' WRECKED!', '#fde047', 1.3);
+    if (car.kind === 'supply') {
+      const spec = TRAIN_CAR_SPECS.supply;
+      for (const adjIdx of [car.idx - 1, car.idx + 1]) {
+        const adj = tr.cars[adjIdx];
+        if (adj && adj.hp > 0) this._damageTrainCar(tr, adj, spec.chainDmg || 250, ownerSlot);
+      }
+      this.spawnPickup(car.x, car.y, 'super_resupply');
+    } else if (this.rng() < 0.5) {
+      this.spawnPickup(car.x, car.y);
+    }
+  }
+
+  _updateActiveBeams(dt) {
+    for (let i = this.activeBeams.length - 1; i >= 0; i--) {
+      const bm = this.activeBeams[i];
+      bm.rem -= dt;
+      const owner = this.players.find(pl => pl.slot === bm.ownerSlot && pl.alive);
+      if (owner) {
+        bm.x = owner.x;
+        bm.y = owner.y;
+        bm.angle = owner.aimAngle;
+      }
+      const dx = Math.cos(bm.angle), dy = Math.sin(bm.angle);
+      const x2 = bm.x + dx * bm.length, y2 = bm.y + dy * bm.length;
+      this.addBeam(bm.x + dx * 22, bm.y + dy * 22, x2, y2, '#67e8f9', bm.width * 0.45, 0.06, false);
+
+      const tickDmg = bm.dps * dt;
+      for (let j = this.enemies.length - 1; j >= 0; j--) {
+        const e = this.enemies[j];
+        const t = (e.x - bm.x) * dx + (e.y - bm.y) * dy;
+        if (t < 0 || t > bm.length) continue;
+        const px = bm.x + dx * t, py = bm.y + dy * t;
+        if (Math.hypot(e.x - px, e.y - py) <= e.radius + bm.width * 0.5) {
+          this.damageEnemy(e, tickDmg, bm.ownerSlot, { isHeavy: true, isSuper: true, hitX: px, hitY: py });
+        }
+      }
+      for (const s of this._queryBandStructures(Math.min(bm.y, y2) - 80, Math.max(bm.y, y2) + 80)) {
+        if (s.destroyed) continue;
+        const cx = s.x + s.w * 0.5, cy = s.y + s.h * 0.5;
+        const t = (cx - bm.x) * dx + (cy - bm.y) * dy;
+        if (t < 0 || t > bm.length) continue;
+        const px = bm.x + dx * t, py = bm.y + dy * t;
+        if (circleRectHit(px, py, bm.width * 0.5, s.x, s.y, s.w, s.h)) {
+          this.damageStructure(s, tickDmg * 1.1, bm.ownerSlot, bm.x, bm.y);
+        }
+      }
+      bm.scorchCd -= dt;
+      if (bm.scorchCd <= 0) {
+        bm.scorchCd = 0.14;
+        for (let step = 80; step <= bm.length; step += 120) {
+          const sx = Math.round(bm.x + dx * step), sy = Math.round(bm.y + dy * step);
+          if (sx > 20 && sx < this.worldW - 20 && sy > 20 && sy < this.worldH - 20) {
+            this.emitScar({ kind: 'scorch', x: sx, y: sy, r: 22, angle: +bm.angle.toFixed(2) });
+          }
+        }
+      }
+      if (bm.rem <= 0) this.activeBeams.splice(i, 1);
+    }
+  }
+
+  _updatePendingClusters(dt) {
+    for (let i = this.pendingClusters.length - 1; i >= 0; i--) {
+      const c = this.pendingClusters[i];
+      c.delay -= dt;
+      if (c.delay <= 0) {
+        this.explode(c.x, c.y, c.r, c.dmg, c.ownerSlot, true, '#c084fc', 0, { isSuper: true });
+        this.pendingClusters.splice(i, 1);
+      }
+    }
+  }
+
+  _updateClutter(dt) {
+    for (let i = this.clutter.casings.length - 1; i >= 0; i--) {
+      const c = this.clutter.casings[i];
+      c.life -= dt;
+      c.x += c.vx * dt;
+      c.y += c.vy * dt;
+      c.vz -= 420 * dt;
+      c.z += c.vz * dt;
+      c.angle += c.spin * dt;
+      if (c.z <= 0) {
+        c.z = 0;
+        if (!c.bounced) {
+          c.bounced = true;
+          c.vz = 75;
+          c.vx *= 0.45;
+          c.vy *= 0.45;
+          c.spin *= 0.4;
+          if (this.time >= this._nextCasingSfxTime) {
+            this._nextCasingSfxTime = this.time + 0.25;
+            this.emit('sfx', 'casing_clink');
+          }
+        } else {
+          this.emitScar({ kind: 'debris', x: Math.round(c.x), y: Math.round(c.y), r: 5, angle: +c.angle.toFixed(2) });
+          this.clutter.casings.splice(i, 1);
+          continue;
+        }
+      }
+      if (c.life <= 0) this.clutter.casings.splice(i, 1);
+    }
+    for (let i = this.clutter.crashes.length - 1; i >= 0; i--) {
+      const cr = this.clutter.crashes[i];
+      cr.age += dt;
+      const u = clamp(cr.age / Math.max(0.1, cr.dur), 0, 1);
+      cr.x += cr.vx * dt;
+      cr.y += cr.vy * dt;
+      cr.z = 64 * (1 - u);
+      cr.angle += cr.spin * dt;
+      if (this.tick % 4 === 0) this.addSmoke(cr.x, cr.y, 1, 8, 16, 0.7, 1.4, true);
+      if (u >= 1) {
+        this.addFlash(cr.x, cr.y, 90, '#fb923c', 0.22);
+        this.addDecal('crater', cr.x, cr.y, cr.angle, 24, 0.65);
+        this._stampDebrisClutter(cr.x, cr.y, 4);
+        this.clutter.crashes.splice(i, 1);
+      }
     }
   }
 
@@ -2605,15 +3513,21 @@ class OutpostSim {
       if (p.locks && p.locks.length) o.lk = p.locks.slice(0, 8);
       if (p.recoilOffset > 0.05) o.rc = +p.recoilOffset.toFixed(2);
       if (p.medalChain > 0) o.mc = p.medalChain;
+      const suIdx = SUPER_WEAPON_LIST.indexOf(p.superId);
+      if (suIdx >= 0) o.su = suIdx;
+      if (p.scrap > 0) o.scr = Math.round(p.scrap);
+      if (p.upgrades && (p.upgrades.phase_shield || p.upgrades.turret_pod || p.upgrades.missile_pod)) {
+        o.up = [p.upgrades.phase_shield || 0, p.upgrades.turret_pod || 0, p.upgrades.missile_pod || 0];
+      }
       return o;
     });
 
     const enSorted = this.enemies.slice().sort((a, b) => {
-      const pa = (a.isBoss || a.isMiniBoss || a.type === 'convoy') ? 0 : 1;
-      const pb = (b.isBoss || b.isMiniBoss || b.type === 'convoy') ? 0 : 1;
+      const pa = (a.isBoss || a.isMiniBoss || a.isFrigate || a.type === 'convoy' || a.domain === 'water') ? 0 : 1;
+      const pb = (b.isBoss || b.isMiniBoss || b.isFrigate || b.type === 'convoy' || b.domain === 'water') ? 0 : 1;
       if (pa !== pb) return pa - pb;
       return this._nearestPlayerDistSq(a.x, a.y) - this._nearestPlayerDistSq(b.x, b.y);
-    }).slice(0, 32);
+    }).slice(0, 28);
 
     const en = enSorted.map(e => {
       const tpIdx = Math.max(0, ENEMY_TYPE_LIST.indexOf(e.type));
@@ -2621,12 +3535,12 @@ class OutpostSim {
         e.id, tpIdx, Math.round(e.x), Math.round(e.y),
         _packAng(e.angle), _packAng(e.turretAngle), Math.round(e.hp),
       ];
-      const hasExtra = e.stunTimer > 0 || e.paintTimer > 0 || e.ventOpen || (e.subsystems && e.subsystems.length);
+      const hasExtra = e.stunTimer > 0 || e.paintTimer > 0 || e.ventOpen || e.isBoss || (e.subsystems && e.subsystems.length);
       if (hasExtra) {
         row.push(Math.round(e.stunTimer * 10));
         row.push(Math.round(e.paintTimer * 10));
         row.push(e.paintedBy >= 0 ? e.paintedBy : -1);
-        row.push(e.ventOpen ? 1 : 0);
+        row.push((e.ventOpen ? 1 : 0) | (((e.phase || 1) & 3) << 1) | (e.phaseTransitionTimer > 0 ? 8 : 0));
         if (e.subsystems && e.subsystems.length) row.push(e.subsystems.map(sb => Math.round(sb.hp)));
       }
       return row;
@@ -2643,21 +3557,26 @@ class OutpostSim {
       }
     }
     flatProjs.sort((a, b) => this._nearestPlayerDistSq(a.x, a.y) - this._nearestPlayerDistSq(b.x, b.y));
-    const pr = flatProjs.slice(0, 40).map(p => [
+    const pr = flatProjs.slice(0, 32).map(p => [
       Math.round(p.x), Math.round(p.y), Math.round(p.vx), Math.round(p.vy),
       Math.max(0, PROJ_COLORS.indexOf(p.color)),
       Math.max(0, PROJ_KINDS.indexOf(p.kind)),
     ]);
 
     const pkSorted = this.pickups.slice()
-      .sort((a, b) => this._nearestPlayerDistSq(a.x, a.y) - this._nearestPlayerDistSq(b.x, b.y))
-      .slice(0, 20);
+      .sort((a, b) => {
+        const pa = a.type === 'scrap' ? 1 : 0;
+        const pb = b.type === 'scrap' ? 1 : 0;
+        if (pa !== pb) return pa - pb;
+        return this._nearestPlayerDistSq(a.x, a.y) - this._nearestPlayerDistSq(b.x, b.y);
+      })
+      .slice(0, 16);
     const pk = pkSorted.map(p => [p.id, p.type, Math.round(p.x), Math.round(p.y)]);
 
     const sdList = this.structures
       .filter(s => s.destroyed || s.stage > 0 || s.hp < s.maxHp)
       .sort((a, b) => this._nearestPlayerDistSq(a.x + a.w * 0.5, a.y + a.h * 0.5) - this._nearestPlayerDistSq(b.x + b.w * 0.5, b.y + b.h * 0.5))
-      .slice(0, 44)
+      .slice(0, 28)
       .map(s => [s.id, Math.round(s.hp), s.stage, s.destroyed ? 1 : 0]);
 
     const snap = {
@@ -2708,16 +3627,36 @@ class OutpostSim {
     if (slDis.length) {
       snap.sl = slDis.map(sl => [sl.id, +sl.disabledTimer.toFixed(1)]);
     }
+    if (this.trains.length) {
+      const trStates = ['warning', 'active', 'halted', 'derailed', 'exited'];
+      const trRows = this.trains.filter(tr => tr.state !== 'exited').slice(0, 2).map(tr => {
+        let mask = 0;
+        const hps = [];
+        for (let i = 0; i < tr.cars.length; i++) {
+          if (tr.cars[i].hp > 0) mask |= (1 << i);
+          hps.push(Math.round((tr.cars[i].hp / Math.max(1, tr.cars[i].maxHp)) * 100));
+        }
+        return [tr.id, Math.round(tr.x), tr.dir, Math.max(0, trStates.indexOf(tr.state)), mask, ...hps];
+      });
+      if (trRows.length) snap.tr = trRows;
+    }
+    if (this.activeBeams.length) {
+      snap.sw = this.activeBeams.slice(0, 4).map(bm => [
+        bm.ownerSlot, Math.round(bm.x), Math.round(bm.y), _packAng(bm.angle), Math.round(bm.rem * 10),
+      ]);
+    }
     if (this.clearInfo) snap.ci = this.clearInfo;
 
-    // Hard 4 KB packet budget guard
+    // Hard 4 KB packet budget guard (trims scrap pickups, projectiles, structures, enemies, deltas cleanly)
     let bytes = JSON.stringify({ t: 'snap', d: snap }).length;
-    if (bytes > 3950 && snap.pr.length > 20) { snap.pr = snap.pr.slice(0, 20); bytes = JSON.stringify({ t: 'snap', d: snap }).length; }
-    if (bytes > 3950 && snap.sd.length > 24) { snap.sd = snap.sd.slice(0, 24); bytes = JSON.stringify({ t: 'snap', d: snap }).length; }
+    if (bytes > 3950 && snap.pk.length > 8)  { snap.pk = snap.pk.filter(x => x[1] !== 'scrap').slice(0, 12); bytes = JSON.stringify({ t: 'snap', d: snap }).length; }
+    if (bytes > 3950 && snap.pr.length > 18) { snap.pr = snap.pr.slice(0, 18); bytes = JSON.stringify({ t: 'snap', d: snap }).length; }
+    if (bytes > 3950 && snap.sd.length > 20) { snap.sd = snap.sd.slice(0, 20); bytes = JSON.stringify({ t: 'snap', d: snap }).length; }
     if (bytes > 3950 && snap.en.length > 20) { snap.en = snap.en.slice(0, 20); bytes = JSON.stringify({ t: 'snap', d: snap }).length; }
     if (bytes > 3950 && snap.dl.length > 8)  { snap.dl = snap.dl.slice(-8);   bytes = JSON.stringify({ t: 'snap', d: snap }).length; }
     if (bytes > 3950 && snap.pr.length > 10) { snap.pr = snap.pr.slice(0, 10); bytes = JSON.stringify({ t: 'snap', d: snap }).length; }
-    if (bytes > 3950 && snap.sd.length > 12) { snap.sd = snap.sd.slice(0, 12); }
+    if (bytes > 3950 && snap.sd.length > 10) { snap.sd = snap.sd.slice(0, 10); bytes = JSON.stringify({ t: 'snap', d: snap }).length; }
+    if (bytes > 3950 && snap.en.length > 12) { snap.en = snap.en.slice(0, 12); }
     return snap;
   }
 
@@ -2784,6 +3723,12 @@ class OutpostSim {
       p.overheatTimer = sp.oh || 0;
       p.locks = sp.lk || [];
       p.medalChain = sp.mc || 0;
+      if (sp.su != null && SUPER_WEAPON_LIST[sp.su]) {
+        p.superId = SUPER_WEAPON_LIST[sp.su];
+        if (p.vehicle === 'tank' && (p.superId === 'tank_mortar' || p.superId === 'tank_aa')) p.tankLoadout = p.superId;
+      }
+      p.scrap = sp.scr || 0;
+      if (sp.up) p.upgrades = { phase_shield: sp.up[0] || 0, turret_pod: sp.up[1] || 0, missile_pod: sp.up[2] || 0 };
       if (p.insideBuildingId) insideSet.add(p.insideBuildingId);
     }
     this.players = this.players.filter(pl => (snap.pl || []).some(sp => sp.s === pl.slot));
@@ -2809,7 +3754,9 @@ class OutpostSim {
         hitFlash: 0, rotorAngle: this.time * 18,
         paintTimer: (arr[8] || 0) / 10,
         paintedBy: arr[9] != null ? arr[9] : -1,
-        ventOpen: !!arr[10],
+        ventOpen: !!((arr[10] || 0) & 1),
+        phase: (((arr[10] || 0) >> 1) & 3) || 1,
+        phaseTransitionTimer: ((arr[10] || 0) & 8) ? 0.5 : 0,
         subsystems: subsSpec && subsHp ? subsSpec.map((sb, idx) => ({
           id: sb.id, name: sb.name, ox: sb.ox, oy: sb.oy,
           hp: subsHp[idx] != null ? subsHp[idx] : 0, maxHp: sb.hp,
@@ -2933,12 +3880,70 @@ class OutpostSim {
           const dropIdx = this.scarLog.findIndex(st => st.kind === 'scorch');
           this.scarLog.splice(dropIdx !== -1 ? dropIdx : 0, 1);
         }
+      } else if (d.k === 'bp') {
+        this._stampDebrisClutter(d.x, d.y, 4);
+        this.emitFx({ kind: 'boss_phase', id: d.id, phase: d.ph, x: d.x, y: d.y });
       } else if (d.k === 'mc') {
         gotClearDelta = true;
         this.clearInfo = { missionIdx: d.m, bonus: d.b, score: d.sc };
         this.events.push({ type: 'mission_clear', data: this.clearInfo });
       }
     }
+
+    // Guest snapshot-diffing Clutter Candy (zero snapshot bloat)
+    const nextSeenEn = new Map();
+    for (const e of this.enemies) nextSeenEn.set(e.id, { x: e.x, y: e.y, isAir: e.isAir, type: e.type });
+    for (const [eid, prev] of this._guestSeenEnemyIds.entries()) {
+      if (!nextSeenEn.has(eid) && prev.isAir) {
+        if ((eid % 10) < 5) this._spawnCrashClutter(prev.x, prev.y, prev.type, '#f43f5e');
+      }
+    }
+    this._guestSeenEnemyIds = nextSeenEn;
+    for (const m of (snap.mt || [])) {
+      if (!this._guestSeenMortarIds.has(m[0])) {
+        this._guestSeenMortarIds.add(m[0]);
+        if (this._guestSeenMortarIds.size > 64) this._guestSeenMortarIds.clear();
+        this._spawnCasingClutter(m[2], m[3], Math.atan2(m[5] - m[3], m[4] - m[2]));
+      }
+    }
+    // Unpack compact train snapshots (tr)
+    if (snap.tr && snap.tr.length) {
+      const trStates = ['warning', 'active', 'halted', 'derailed', 'exited'];
+      for (const row of snap.tr) {
+        const tid = row[0];
+        let tr = this.trains.find(t => t.id === tid);
+        if (!tr) {
+          const tk = this.railTracks.find(k => k.id === tid);
+          if (tk) tr = this._spawnTrainFromTrack(tk);
+        }
+        if (tr) {
+          tr.x = row[1];
+          tr.dir = row[2];
+          tr.state = trStates[row[3]] || 'active';
+          tr.active = (tr.state === 'active' || tr.state === 'halted' || tr.state === 'derailed');
+          const mask = row[4] || 0;
+          for (let i = 0; i < tr.cars.length; i++) {
+            const c = tr.cars[i];
+            c.x = tr.x + c.ox;
+            c.y = tr.y;
+            const pct = row[5 + i] != null ? row[5 + i] : ((mask & (1 << i)) ? 100 : 0);
+            c.hp = Math.round((pct / 100) * c.maxHp);
+            c.state = c.hp <= 0 ? (tr.state === 'derailed' ? 'derailed' : 'wrecked') : (pct < 50 ? 'damaged' : 'ok');
+          }
+          this.train = tr;
+        }
+      }
+    }
+    // Unpack compact active plasma beams (sw)
+    if (snap.sw && snap.sw.length) {
+      this.activeBeams = snap.sw.map(b => ({
+        ownerSlot: b[0], x: b[1], y: b[2], angle: _unpackAng(b[3]),
+        length: 900, width: 56, rem: (b[4] || 1) / 10,
+      }));
+    } else {
+      this.activeBeams = [];
+    }
+    this._updateClutter(FIXED_DT);
 
     if (this.missionCleared && !wasCleared && !gotClearDelta) {
       const ci = snap.ci || { missionIdx: this.missionIdx, bonus: 1500 * this.mission.num, score: this.score };

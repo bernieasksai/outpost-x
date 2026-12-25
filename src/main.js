@@ -132,6 +132,10 @@
           const nextIdx = (sim.missionIdx + 1) % MISSIONS.length;
           startGame('host', nextIdx, nextIdx === 0 ? 0 : sim.score);
           net.broadcastSnapshot(sim.getSnapshot());
+        } else if (data.cmd === 'super_select' && data.superId) {
+          const targetSlot = data.slot != null ? data.slot : 1;
+          sim.setPlayerSuper(targetSlot, data.superId);
+          net.broadcastSnapshot(sim.getSnapshot());
         }
       }
     } else if (ev === 'snapshot') {
@@ -319,9 +323,18 @@
 
   window.addEventListener('keydown', (e) => {
     const code = e.code;
-    // OS key auto-repeat must not re-arm the one-shot Q / F edge flags while the key is held.
-    if (e.repeat && (code === 'KeyQ' || code === 'KeyF')) return;
+    // OS key auto-repeat must not re-arm one-shot Q / F / R edge flags while held.
+    if (e.repeat && (code === 'KeyQ' || code === 'KeyF' || code === 'KeyR')) return;
     keys.add(code);
+    if (code === 'KeyR' && (screen === 'playing' || screen === 'paused' || screen === 'title')) {
+      const slot = net.role === 'guest' ? net.localSlot : 0;
+      const p = sim.players.find(pl => pl.slot === slot);
+      if (p && p.vehicle === 'tank') {
+        const nextId = (p.tankLoadout === 'tank_aa') ? 'tank_mortar' : 'tank_aa';
+        if (net.role === 'guest') net.sendGuestCommand('super_select', { slot, superId: nextId });
+        else sim.setPlayerSuper(slot, nextId);
+      }
+    }
     if (screen === 'title') {
       if (code === 'Digit1') { selectedVehicle = 'heli'; renderVehicleCards(); }
       if (code === 'Digit2') { selectedVehicle = 'vtol'; renderVehicleCards(); }

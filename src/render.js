@@ -22,6 +22,7 @@ class OutpostRenderer {
     this.camLeadX = 0;
     this._camInitMissionKey = '';
     this.lastAllyMarkers = [];
+    this.lastBossMarkers = [];
 
     this.viewW = 1280;
     this.viewH = 800;
@@ -328,7 +329,7 @@ class OutpostRenderer {
       }
     }
 
-    const cap = Math.min(36, Math.max(this.scarMaxChunks, this._scarVisibleKeys.size + 4));
+    const cap = Math.min(24, Math.max(this.scarMaxChunks, this._scarVisibleKeys.size + 4));
     while (this.scarChunks.size > cap) {
       let oldestKey = null, oldestTick = Infinity;
       for (const [k, v] of this.scarChunks) {
@@ -344,7 +345,16 @@ class OutpostRenderer {
   _stampScarToChunk(g, ev, wx0, wy0) {
     g.save();
     g.imageSmoothingEnabled = false;
-    if (ev.kind === 'tread') {
+    if (ev.kind === 'debris') {
+      const lx = Math.round(ev.x - wx0), ly = Math.round(ev.y - wy0);
+      const r = Math.max(3, Math.round(ev.r || 6));
+      g.translate(lx, ly);
+      g.rotate(ev.angle || 0);
+      g.fillStyle = 'rgba(34, 38, 44, 0.72)';
+      g.fillRect(-r, -Math.round(r * 0.6), r * 2, Math.max(3, Math.round(r * 1.2)));
+      g.fillStyle = 'rgba(68, 72, 78, 0.55)';
+      g.fillRect(-Math.round(r * 0.6), -Math.round(r * 0.3), Math.max(2, Math.round(r * 1.1)), Math.max(2, Math.round(r * 0.6)));
+    } else if (ev.kind === 'tread') {
       const lx = Math.round(ev.x - wx0), ly = Math.round(ev.y - wy0);
       g.translate(lx, ly);
       g.rotate(ev.angle || 0);
@@ -509,18 +519,10 @@ class OutpostRenderer {
       this.camLeadX = 0;
     }
 
-    let targetZoom = H < 740 ? clamp(H / 780, 0.50, 1.0) : 1.0;
-    // HUD-aware boss framing applies on all viewport heights (was short screens only, H <= 560).
-    const shortBoss = !!(boss && focus);
-    if (boss && focus) {
-      const spanY = Math.abs(focus.y - boss.y) + 260;
-      if (spanY > H / targetZoom) targetZoom = clamp(H / spanY, 0.45, targetZoom);
-      const spanX = Math.abs(focus.x - boss.x) + boss.radius * 2 + 160;
-      if (spanX > W / targetZoom) targetZoom = clamp(W / spanX, 0.45, targetZoom);
-    }
-    if (shortBoss && this._shortBossZoomTarget) targetZoom = Math.min(targetZoom, this._shortBossZoomTarget);
-    this._shortBossZoomTarget = 0;
-    this.camZoom += (targetZoom - this.camZoom) * (shortBoss ? 0.3 : 0.15);
+    const baseZoom = H < 740 ? clamp(H / 780, 0.50, 1.0) : 1.0;
+    const bossZoomMult = typeof BOSS_CAM_ZOOM_MULT !== 'undefined' ? BOSS_CAM_ZOOM_MULT : 0.85;
+    let targetZoom = (boss && focus) ? Math.max(0.45, baseZoom * bossZoomMult) : baseZoom;
+    this.camZoom += (targetZoom - this.camZoom) * 0.15;
     const z = this.camZoom;
     const effW = W / z;
     const effH = H / z;
@@ -552,26 +554,13 @@ class OutpostRenderer {
 
       let tx = effW >= WORLD_W ? WORLD_W * 0.5 : clamp(gx, halfW, WORLD_W - halfW);
       let ty = clamp(gy, halfH, WORLD_H - halfH);
-      if (boss) {
-        const midX = (focus.x * 0.65 + boss.x * 0.35);
-        tx = effW >= WORLD_W ? WORLD_W * 0.5 : clamp(midX, halfW, WORLD_W - halfW);
-        const midY = (focus.y * 0.55 + boss.y * 0.45);
-        ty = clamp(midY, halfH, WORLD_H - halfH);
-        const minBossY = boss.y - 90;
-        if (ty - halfH > minBossY) ty = clamp(minBossY + halfH, halfH, WORLD_H - halfH);
-        if (shortBoss) {
-          const f = this._bossHudFrame(boss, focus, H, z);
-          ty = f.ty;
-          this._shortBossZoomTarget = f.zoom;
-        }
-      }
       const stepDt = dt || FIXED_DT;
       const ax = 1 - Math.exp(-6 * stepDt);
       const ay = 1 - Math.exp(-9 * stepDt);
       this.camX += (tx - this.camX) * ax;
       this.camY += (ty - this.camY) * ay;
       this.camX = effW >= WORLD_W ? WORLD_W * 0.5 : clamp(this.camX, halfW, WORLD_W - halfW);
-      if (!shortBoss) this.camY = clamp(this.camY, halfH, WORLD_H - halfH);
+      this.camY = clamp(this.camY, halfH, WORLD_H - halfH);
     }
 
     const shakeX = sim.shake > 0.2 ? (Math.random() - 0.5) * sim.shake * 1.4 : 0;
@@ -579,8 +568,7 @@ class OutpostRenderer {
     let ox = Math.round(this.camX - effW * 0.5 + shakeX);
     let oy = Math.round(this.camY - effH * 0.5 + shakeY);
     if (effW < WORLD_W) ox = clamp(ox, 0, Math.max(0, Math.round(WORLD_W - effW)));
-    if (!shortBoss) oy = clamp(oy, 0, Math.max(0, Math.round(WORLD_H - effH)));
-    else oy = Math.min(oy, Math.max(0, Math.round(WORLD_H - effH)));
+    oy = clamp(oy, 0, Math.max(0, Math.round(WORLD_H - effH)));
 
     // --- 1. RENDER WORLD INTO CRISP 2x PIXEL BUFFER ---
     const wCtx = this.worldCtx;
@@ -597,6 +585,44 @@ class OutpostRenderer {
     this._drawScars(wCtx, sim, ox, oy, effW, effH);
     this._drawRubbleEmbers(wCtx, sim, ox, oy, effW, effH);
     this._drawPads(wCtx, sim);
+    if (sim.railBridges && sim.railBridges.length) {
+      for (const rb of sim.railBridges) {
+        if (rb.y + rb.h < oy - 60 || rb.y > oy + effH + 60) continue;
+        wCtx.fillStyle = '#272c36';
+        wCtx.fillRect(rb.x, rb.y, rb.w, rb.h);
+        wCtx.fillStyle = '#64748b';
+        wCtx.fillRect(rb.x, rb.y + 34, rb.w, 6);
+        wCtx.fillRect(rb.x, rb.y + rb.h - 40, rb.w, 6);
+        if (rb.underpassX != null) {
+          wCtx.fillStyle = '#1e293b';
+          wCtx.fillRect(rb.underpassX, rb.y, rb.underpassW || 130, rb.h);
+        }
+      }
+    }
+    if (sim.trains && sim.trains.length) {
+      for (const tr of sim.trains) {
+        if (!tr.active) continue;
+        for (const car of tr.cars) {
+          wCtx.fillStyle = car.hp <= 0 ? '#1f242c' : (car.kind === 'supply' ? '#b45309' : '#475569');
+          wCtx.fillRect(Math.round(car.x - car.w * 0.5), Math.round(car.y - car.h * 0.5), car.w, car.h);
+          if (car.hp > 0) {
+            wCtx.strokeStyle = '#94a3b8';
+            wCtx.lineWidth = 2;
+            wCtx.strokeRect(Math.round(car.x - car.w * 0.5), Math.round(car.y - car.h * 0.5), car.w, car.h);
+          }
+        }
+      }
+    }
+    if (sim.clutter) {
+      for (const c of sim.clutter.casings) {
+        wCtx.fillStyle = '#facc15';
+        wCtx.fillRect(Math.round(c.x - 3), Math.round(c.y - c.z - 5), 6, 10);
+      }
+      for (const cr of sim.clutter.crashes) {
+        wCtx.fillStyle = cr.color || '#f43f5e';
+        wCtx.fillRect(Math.round(cr.x - 10), Math.round(cr.y - cr.z - 8), 20, 16);
+      }
+    }
     this._drawMines(wCtx, sim, ox, oy, effW, effH);
     this._drawDriveThroughInteriors(wCtx, sim, ox, oy, effW, effH);
     this._drawStructuresBase(wCtx, sim, ox, oy, effW, effH);
@@ -1792,6 +1818,27 @@ class OutpostRenderer {
       }
     }
     this.lastAllyMarkers = allyMarkers;
+    const bossMarkers = [];
+    for (const en of sim.enemies) {
+      if (!en.isBoss && !en.isMiniBoss) continue;
+      if (en.x < ox || en.x > ox + W || en.y < oy || en.y > oy + H) {
+        const dx = en.x - this.camX, dy = en.y - this.camY;
+        const bm = {
+          id: en.id, x: en.x, y: en.y, dx, dy,
+          dist: Math.round(Math.hypot(dx, dy)),
+          hpFrac: clamp(en.hp / Math.max(1, en.maxHp), 0, 1),
+          phase: en.phase || 1,
+          name: en.isBoss ? sim.mission.bossName : sim.mission.miniBossName,
+          label: en.isBoss ? ('BOSS P' + (en.phase || 1)) : 'MINI-BOSS',
+          color: '#f43f5e',
+          isBoss: !!en.isBoss,
+          isMiniBoss: !!en.isMiniBoss,
+        };
+        bossMarkers.push(bm);
+        targets.push(bm);
+      }
+    }
+    this.lastBossMarkers = bossMarkers;
     if (!targets.length) return;
     const cx = this.viewW * 0.5, cy = this.viewH * 0.5, pad = 46;
     // Top-edge (north-pointing) markers must clear the live top-HUD bottom. Arrow tip extends

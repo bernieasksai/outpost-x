@@ -4,7 +4,16 @@ const PROJ_COLORS = [
   '#fde047', '#38bdf8', '#fb7185', '#67e8f9', '#c084fc',
   '#fb923c', '#facc15', '#fbbf24', '#a78bfa', '#f87171', '#f43f5e',
 ];
-const PROJ_KINDS = ['bullet', 'shell', 'missile', 'siege_shell'];
+const PROJ_KINDS = ['bullet', 'shell', 'missile', 'siege_shell', 'mortar'];
+function _packAng(a) {
+  let n = ((a % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  return Math.round((n / (Math.PI * 2)) * 255) & 255;
+}
+function _unpackAng(b) {
+  let a = ((b & 255) / 255) * Math.PI * 2;
+  if (a > Math.PI) a -= Math.PI * 2;
+  return a;
+}
 
 function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 function angleDiff(a, b) {
@@ -57,15 +66,33 @@ class OutpostSim {
     this.seed = seed != null ? seed : this.mission.seed;
     this.rng = makeRng(this.seed);
 
+    this.map = generateMissionMap(this.missionIdx, this.seed);
+    this.worldW = this.map.worldW;
+    this.worldH = this.map.worldH;
+    this.centerX = this.map.centerX;
+    this.startY = this.map.startY;
+    this.extractY = this.map.extractY;
+    this.bossTriggerY = this.map.bossTriggerY;
+    this.bossY = this.map.bossY;
+    WORLD_W = this.worldW;
+    WORLD_H = this.worldH;
+
     this.tick = 0;
     this.time = 0;
     this.score = 0;
     this.combo = 1;
     this.comboTimer = 0;
     this.progressPct = 0;
-    this.furthestY = 5300;
-    this.checkpointY = 5300;
+    this.furthestY = this.startY;
+    this.checkpointY = this.startY;
     this.blackoutTimer = 0;
+    this.currentSectorId = 1;
+
+    this.miniBossSpawned = false;
+    this.miniBossDefeated = false;
+    this.convoyActive = false;
+    this.convoyEscaped = 0;
+    this.convoyIntercepted = 0;
 
     this.bossSpawned = false;
     this.bossDefeated = false;
@@ -76,7 +103,10 @@ class OutpostSim {
     this.gameOver = false;
     this.paused = false;
 
-    this.map = generateMissionMap(this.missionIdx, this.seed);
+    this.sectors = this.map.sectors || [];
+    this.lanes = this.map.lanes || null;
+    this.bandH = this.map.bandH || 512;
+    this.spatialBands = this.map.spatialBands || [];
     this.structures = this.map.structures;
     this.pads = this.map.pads;
     this.landmarks = this.map.landmarks;
@@ -111,6 +141,7 @@ class OutpostSim {
     this.scarSeq = 0;
     this.scarEvents = [];
     this.scarLog = [];
+    this.treadLog = [];
     this.fxEvents = [];
     this.deltaSeq = 0;
     this.netDeltaLog = [];
@@ -122,7 +153,7 @@ class OutpostSim {
     this.smokeTick = 0;
 
     this.inputs = [0, 1, 2, 3].map(() => ({
-      mx: 0, my: 0, aimX: 800, aimY: 5000,
+      mx: 0, my: 0, aimX: this.centerX, aimY: this.startY - 300,
       fire: false, special: false, boost: false, swap: false,
       doubleBoost: false, doubleSpecial: false,
     }));
@@ -142,16 +173,56 @@ class OutpostSim {
     for (const s of slots) {
       this.addPlayer(s.slot, s.vehicle || p1Vehicle, s.name || PLAYER_NAMES[s.slot]);
     }
-    this.spawnPickup(740, 5150, 'weapon_up');
+    this.spawnPickup(this.centerX - 60, this.startY - 150, 'weapon_up');
     const vPows = VEHICLES[this.players[0].vehicle].powerups;
-    this.spawnPickup(860, 5150, vPows[0]);
+    this.spawnPickup(this.centerX + 60, this.startY - 150, vPows[0]);
+    // Spawn off-road hidden medals from map
+    for (const hm of (this.map.hiddenMedals || [])) {
+      const pk = this.spawnPickup(hm.x, hm.y, hm.type);
+      if (pk) pk.life = 9999;
+    }
     this.emit('toast', this.mission.code + ': ' + this.mission.name + ' — PUSH NORTH!');
+  }
+
+  // 512px spatial band queries (deterministic id-ordered)
+  _queryBandStructures(y0, y1) {
+    if (!this.spatialBands || !this.spatialBands.length) return this.structures;
+    const b0 = Math.max(0, Math.floor(y0 / this.bandH));
+    const b1 = Math.min(this.spatialBands.length - 1, Math.floor(y1 / this.bandH));
+    if (b0 === b1) return this.spatialBands[b0].structures;
+    const seen = new Set();
+    const out = [];
+    for (let b = b0; b <= b1; b++) {
+      const arr = this.spatialBands[b].structures;
+      for (let i = 0; i < arr.length; i++) {
+        const st = arr[i];
+        if (!seen.has(st.id)) { seen.add(st.id); out.push(st); }
+      }
+    }
+    return out;
+  }
+
+  _queryBandTrees(y0, y1) {
+    if (!this.spatialBands || !this.spatialBands.length) return this.trees;
+    const b0 = Math.max(0, Math.floor(y0 / this.bandH));
+    const b1 = Math.min(this.spatialBands.length - 1, Math.floor(y1 / this.bandH));
+    if (b0 === b1) return this.spatialBands[b0].trees;
+    const seen = new Set();
+    const out = [];
+    for (let b = b0; b <= b1; b++) {
+      const arr = this.spatialBands[b].trees;
+      for (let i = 0; i < arr.length; i++) {
+        const tr = arr[i];
+        if (!seen.has(tr.id)) { seen.add(tr.id); out.push(tr); }
+      }
+    }
+    return out;
   }
 
   addPlayer(slot, vehicleId = 'heli', name = null) {
     const existing = this.players.find(p => p.slot === slot);
     const v = VEHICLES[vehicleId] || VEHICLES.heli;
-    const spawnX = 760 + (slot % 2) * 80;
+    const spawnX = this.centerX - 40 + (slot % 2) * 80;
     const spawnY = this.checkpointY - Math.floor(slot / 2) * 55;
     const p = {
       id: this.nextEntId++,
@@ -165,6 +236,14 @@ class OutpostSim {
       vy: 0,
       hullAngle: -Math.PI / 2,
       aimAngle: -Math.PI / 2,
+      turretAngle: -Math.PI / 2,
+      trackPhase: 0,
+      recoilOffset: 0,
+      isReversing: false,
+      medalChain: 0,
+      medalChainTimer: 0,
+      medalsCollected: 0,
+      _ricochetPopupCd: 0,
       hp: v.maxHp,
       maxHp: v.maxHp,
       shield: 40,
@@ -257,19 +336,23 @@ class OutpostSim {
     const ev = Object.assign({ seq: ++this.scarSeq }, scar);
     this.scarEvents.push(ev);
     if (this.scarEvents.length > 128) this.scarEvents.shift();
+    if (ev.kind === 'tread') {
+      this.treadLog.push(ev);
+      if (this.treadLog.length > (DESTRUCTION_CFG.treadLogCap || 200)) this.treadLog.shift();
+      return ev;
+    }
     this.scarLog.push(ev);
     if (this.scarLog.length > DESTRUCTION_CFG.scarLogCap) {
-      // Drop oldest tread/scorch first; keep craters and rubble
-      const dropIdx = this.scarLog.findIndex(s => s.kind === 'tread' || s.kind === 'scorch');
+      // Prefer dropping scorch before structural scars; never drop craters/rubble if avoidable
+      const dropIdx = this.scarLog.findIndex(st => st.kind === 'scorch');
       this.scarLog.splice(dropIdx !== -1 ? dropIdx : 0, 1);
     }
-    if (ev.kind !== 'tread') {
-      this._pushDelta({
-        k: 'sc', kind: ev.kind, x: Math.round(ev.x), y: Math.round(ev.y),
-        r: ev.r ? Math.round(ev.r) : 0, w: ev.w ? Math.round(ev.w) : 0, h: ev.h ? Math.round(ev.h) : 0,
-        dir: ev.dir || null,
-      });
-    }
+    const scDelta = { k: 'sc', kind: ev.kind, x: Math.round(ev.x), y: Math.round(ev.y) };
+    if (ev.r) scDelta.r = Math.round(ev.r);
+    if (ev.w) scDelta.w = Math.round(ev.w);
+    if (ev.h) scDelta.h = Math.round(ev.h);
+    if (ev.dir) scDelta.dir = ev.dir;
+    this._pushDelta(scDelta);
     return ev;
   }
 
@@ -368,7 +451,7 @@ class OutpostSim {
   spawnStageBoss() {
     if (this.bossSpawned) return null;
     this.bossSpawned = true;
-    const boss = this.spawnEnemy(this.mission.bossType, 800, 560);
+    const boss = this.spawnEnemy(this.mission.bossType, this.centerX, this.bossY);
     this.bossId = boss.id;
     this.addPopup(boss.x, boss.y - 74, this.mission.bossName + '!', '#ef4444', 1.6);
     this.addFlash(boss.x, boss.y, 260, '#ef4444', 0.4);
@@ -378,29 +461,39 @@ class OutpostSim {
     return boss;
   }
 
-  spawnEnemy(typeId, x, y) {
+  spawnEnemy(typeId, x, y, opts = null) {
     const t = ENEMY_TYPES[typeId] || ENEMY_TYPES.jeep;
-    const subsSpec = t.isBoss && BOSS_SUBSYSTEMS[t.id] ? BOSS_SUBSYSTEMS[t.id] : null;
+    const subsSpec = (t.isBoss || t.isMiniBoss) && BOSS_SUBSYSTEMS[t.id] ? BOSS_SUBSYSTEMS[t.id] : null;
     const e = {
       id: this.nextEntId++,
       type: t.id,
       x, y,
       vx: 0, vy: 0,
       angle: Math.PI / 2,
+      hullAngle: Math.PI / 2,
       turretAngle: Math.PI / 2,
+      trackPhase: 0,
+      recoilOffset: 0,
       hp: t.hp,
       maxHp: t.hp,
       radius: t.radius,
       isAir: t.isAir,
       isBoss: !!t.isBoss,
+      isMiniBoss: !!t.isMiniBoss,
+      sleeping: false,
+      wakeTimer: 0,
       fireCd: 0.4 + this.rng() * t.fireRate,
       stunTimer: 0,
       staggerTimer: 0,
       hitFlash: 0,
       rotorAngle: 0,
       strafeDir: this.rng() < 0.5 ? -1 : 1,
-      convoyDir: x < WORLD_W / 2 ? 1 : -1,
-      // v0.3.0 Paint & Detonate + Boss Subsystems + Telegraph
+      convoyDir: x < this.worldW / 2 ? 1 : -1,
+      convoyRoute: opts && opts.convoyRoute ? opts.convoyRoute : null,
+      convoyExitX: opts && opts.convoyExitX != null ? opts.convoyExitX : null,
+      convoyExitY: opts && opts.convoyExitY != null ? opts.convoyExitY : null,
+      convoyTimer: opts && opts.convoyDur != null ? opts.convoyDur : 15,
+      // Paint & Detonate + Boss/Mini-Boss Subsystems + Telegraph
       paintTimer: 0,
       paintedBy: -1,
       telegraph: null,
@@ -427,20 +520,38 @@ class OutpostSim {
       }
     }
     const def = POWERUPS[id] || POWERUPS.repair;
-    this.pickups.push({
+    const pk = {
       id: this.nextEntId++,
       type: def.id,
-      x: clamp(x, 60, WORLD_W - 60),
-      y: clamp(y, 80, WORLD_H - 180),
-      life: 32,
+      x: clamp(x, 60, this.worldW - 60),
+      y: clamp(y, 80, this.worldH - 180),
+      life: def.isMedal ? 120 : 32,
       bob: this.rng() * Math.PI * 2,
-    });
-    if (this.pickups.length > 40) this.pickups.shift();
+    };
+    this.pickups.push(pk);
+    if (this.pickups.length > 48) {
+      const nonMedal = this.pickups.findIndex(item => !(POWERUPS[item.type] && POWERUPS[item.type].isMedal));
+      this.pickups.splice(nonMedal !== -1 ? nonMedal : 0, 1);
+    }
+    return pk;
   }
 
   applyPowerup(p, typeId) {
     const def = POWERUPS[typeId];
     if (!def) return;
+    if (def.isMedal) {
+      p.medalChain = Math.min(MEDAL_CHAIN_MAX, (p.medalChainTimer > 0 ? p.medalChain : 0) + 1);
+      p.medalChainTimer = MEDAL_CHAIN_WINDOW;
+      p.medalsCollected = (p.medalsCollected || 0) + 1;
+      const pts = (def.medalValue || 500) * p.medalChain;
+      this.score += pts;
+      this.emit('sfx', 'medal');
+      this.addPopup(p.x, p.y - 34, def.label + (p.medalChain > 1 ? ' x' + p.medalChain : '') + ' +' + pts, def.color, 1.3);
+      this.addRing(p.x, p.y, 64, def.color, 0.34, 4);
+      this.addFlash(p.x, p.y, 80, def.color, 0.18);
+      this.emitFx({ kind: 'medal_collect', slot: p.slot, medalType: typeId, chain: p.medalChain, pts, x: Math.round(p.x), y: Math.round(p.y) });
+      return;
+    }
     this.emit('sfx', 'powerup');
     this.addPopup(p.x, p.y - 32, def.label, def.color, 1.25);
     this.addRing(p.x, p.y, 70, def.color, 0.36, 4);
@@ -575,8 +686,8 @@ class OutpostSim {
     this.emit('sfx', radius >= 150 ? 'bigboom' : 'boom');
     this.emitFx({ kind: 'boom', x: Math.round(x), y: Math.round(y), r: Math.round(radius), color });
 
-    // Ignite/flatten nearby pine trees
-    for (const tr of this.trees) {
+    // Ignite/flatten nearby pine trees (spatial band query)
+    for (const tr of this._queryBandTrees(y - radius - 32, y + radius + 32)) {
       if (tr.crushed) continue;
       if (Math.hypot(tr.x - x, tr.y - y) <= radius + tr.r) {
         tr.crushed = true;
@@ -596,7 +707,7 @@ class OutpostSim {
       }
     }
 
-    for (const s of this.structures) {
+    for (const s of this._queryBandStructures(y - radius - 180, y + radius + 180)) {
       if (s.destroyed) continue;
       const cx = s.x + s.w * 0.5, cy = s.y + s.h * 0.5;
       const d = Math.hypot(cx - x, cy - y) - Math.max(s.w, s.h) * 0.45;
@@ -623,6 +734,74 @@ class OutpostSim {
         if (d <= radius + VEHICLES[p.vehicle].radius) {
           this.damagePlayer(p, dmg * 0.5, x, y);
         }
+      }
+    }
+  }
+
+  // v0.4.0 Ground-only mortar blast: damages ground enemies/bosses, structures, walls, props, trees & flank bridges.
+  // Strictly ignores ALL air units (e.isAir, including gunship and M1 boss_harbor).
+  explodeGround(x, y, radius, dmg, ownerSlot = -1, color = '#fb923c', fuseDepth = 0) {
+    this.shake = Math.max(this.shake, clamp(radius / 11, 6, 22));
+    this.addRing(x, y, radius, color, 0.42, 7);
+    this.addRing(x, y, radius * 0.65, '#fef08a', 0.28, 4);
+    this.addFlash(x, y, radius * 1.15, color, 0.28);
+    this.addDecal('crater', x, y, this.rng() * Math.PI * 2, radius * 0.64, 0.72);
+    this.addSmoke(x, y, Math.min(5, Math.max(3, Math.round(radius / 45))), 16, 34, 1.9, 3.8, true);
+    this.spawnParticles(x, y, 22, color, 70, 270, 3, 11, 0.24, 0.68);
+    this.spawnParticles(x, y, 10, '#fef08a', 55, 200, 2, 6, 0.16, 0.44);
+    this.emit('sfx', 'bigboom');
+    this.emitFx({ kind: 'mortar_impact', x: Math.round(x), y: Math.round(y), r: Math.round(radius), color, groundOnly: true });
+
+    for (const tr of this._queryBandTrees(y - radius - 32, y + radius + 32)) {
+      if (tr.crushed) continue;
+      if (Math.hypot(tr.x - x, tr.y - y) <= radius + tr.r) {
+        tr.crushed = true;
+        tr.burning = 4.0;
+        this.addSmoke(tr.x, tr.y, 2, 12, 22, 1.5, 2.8, true);
+        this.emitScar({ kind: 'tree', x: tr.x, y: tr.y, r: tr.r });
+        this._pushDelta({ k: 'tr', id: tr.id });
+      }
+    }
+
+    // Strictly skip ALL air units (e.isAir)
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      if (e.isAir) continue;
+      const d = Math.hypot(e.x - x, e.y - y);
+      if (d <= radius + e.radius) {
+        const falloff = 1 - clamp(d / (radius + e.radius + 1), 0, 0.62);
+        this.damageEnemy(e, dmg * falloff, ownerSlot, { isHeavy: true, isSplash: true, isMortar: true, hitX: x, hitY: y });
+      }
+    }
+
+    for (const s of this._queryBandStructures(y - radius - 180, y + radius + 180)) {
+      if (s.destroyed) continue;
+      // Break Drive-Thru interior props caught in the mortar blast
+      if (s.kind === 'drive_through' && s.interiorProps && s.interiorProps.length) {
+        for (let ipIdx = 0; ipIdx < s.interiorProps.length; ipIdx++) {
+          const ip = s.interiorProps[ipIdx];
+          if (ip.destroyed) continue;
+          if (Math.hypot(ip.x - x, ip.y - y) <= radius) {
+            ip.destroyed = true;
+            this._pushDelta({ k: 'ip', id: s.id, idx: ipIdx });
+            if (ip.kind === 'barrel') {
+              this.explode(ip.x, ip.y, 90, 60, ownerSlot, true, '#fb923c', fuseDepth + 1);
+            }
+          }
+        }
+      }
+      const cx = s.x + s.w * 0.5, cy = s.y + s.h * 0.5;
+      const d = Math.hypot(cx - x, cy - y) - Math.max(s.w, s.h) * 0.45;
+      if (d <= radius) {
+        const falloff = 1 - clamp(Math.max(0, d) / (radius + 1), 0, 0.58);
+        this.damageStructure(s, dmg * falloff * 1.25, ownerSlot, x, y, fuseDepth);
+      }
+    }
+
+    for (const br of this.bridges) {
+      if (br.spine || br.state === 'ford') continue;
+      if (circleRectHit(x, y, radius, br.x, br.y, br.w, br.h)) {
+        this.damageBridge(br, dmg * 0.9, ownerSlot);
       }
     }
   }
@@ -764,7 +943,9 @@ class OutpostSim {
     this.addPopup(cx, cy - 22, (s.isTower ? 'TOWER TOPPLED! +' : (s.label ? s.label + ' DESTROYED! +' : 'COLLAPSED! +')) + pts, '#facc15', 1.25);
     this._pushDelta({ k: 'st', id: s.id, hp: 0, st: 3, d: 1, fd: s.fallDir });
 
-    if (s.dropTier > 0) {
+    if (s.medalDrop) {
+      this.spawnPickup(cx, cy, s.medalDrop);
+    } else if (s.dropTier > 0) {
       this.spawnPickup(cx, cy);
       if (s.dropTier >= 2) this.spawnPickup(cx + 28, cy + 12);
     }
@@ -772,6 +953,8 @@ class OutpostSim {
 
   damageEnemy(e, amount, ownerSlot = -1, opts = {}) {
     if (e.hp <= 0) return;
+    if (e.sleeping) { e.sleeping = false; }
+    e.wakeTimer = 4.0;
 
     let finalDmg = amount;
 
@@ -791,8 +974,8 @@ class OutpostSim {
       }
     }
 
-    // Boss Subsystems & x2.5 Reactor Vent
-    if (e.isBoss && e.subsystems && e.subsystems.length) {
+    // Boss & Mini-Boss Subsystems & x2.5 Reactor Vent
+    if ((e.isBoss || e.isMiniBoss) && e.subsystems && e.subsystems.length) {
       const aliveSubs = e.subsystems.filter(sb => !sb.destroyed);
       // Subsystems stay targetable during the brief post-volley vent; the x2.5 multiplier
       // only applies once every subsystem is destroyed.
@@ -870,10 +1053,27 @@ class OutpostSim {
         this.spawnPickup(e.x + (k - 1.5) * 44, e.y + (k % 2 ? 26 : -26), null, killer ? killer.vehicle : null);
       }
       this.emit('toast', 'STAGE BOSS DESTROYED! ADVANCE TO EXTRACTION PAD!');
+    } else if (e.isMiniBoss) {
+      this.shake = 18;
+      const anyMiniLeft = this.enemies.some(o => o.isMiniBoss);
+      if (!anyMiniLeft) {
+        this.miniBossDefeated = true;
+        this.emit('toast', 'MINI-BOSS DESTROYED! ADVANCE TO NEXT SECTOR!');
+      }
+      this.spawnPickup(e.x - 32, e.y, 'repair');
+      this.spawnPickup(e.x + 32, e.y, null, killer ? killer.vehicle : null);
+      this.spawnPickup(e.x, e.y - 26, 'medal_blue');
     } else if (e.type === 'convoy') {
       this.addPopup(e.x, e.y - 40, 'SUPPLY CONVOY LOOT!', '#facc15', 1.35);
-      for (let k = 0; k < 3; k++) {
-        this.spawnPickup(e.x + (k - 1) * 34, e.y, null, killer ? killer.vehicle : null);
+      for (let k = 0; k < 2; k++) {
+        this.spawnPickup(e.x + (k - 0.5) * 36, e.y, null, killer ? killer.vehicle : null);
+      }
+      if (this.convoyActive && !this.enemies.some(o => o.type === 'convoy')) {
+        this.convoyActive = false;
+        this.convoyIntercepted++;
+        this.score += 1200;
+        this.spawnPickup(e.x, e.y - 28, 'medal_blue');
+        this.emit('toast', 'CONVOY INTERCEPTED! +1200 BONUS!');
       }
     } else if (this.rng() < 0.26) {
       this.spawnPickup(e.x, e.y, null, killer ? killer.vehicle : null);
@@ -893,6 +1093,14 @@ class OutpostSim {
       const diff = Math.abs(angleDiff(p.hullAngle, atkAng));
       if (diff <= abil.directionalArmor.frontArcRad) {
         dmg *= abil.directionalArmor.frontMult;
+        // Visual-only front-armor ricochet feedback (Endless War 5 / Tiger Tank feel)
+        this.emit('sfx', 'ricochet');
+        this.spawnParticles(p.x + Math.cos(atkAng) * 18, p.y + Math.sin(atkAng) * 18, 6, '#fef08a', 90, 240, 2, 5, 0.12, 0.30);
+        this.emitFx({ kind: 'ricochet', slot: p.slot, x: Math.round(p.x + Math.cos(atkAng) * 18), y: Math.round(p.y + Math.sin(atkAng) * 18), angle: atkAng });
+        if ((p._ricochetPopupCd || 0) <= 0) {
+          p._ricochetPopupCd = 0.35;
+          this.addPopup(p.x, p.y - 44, 'RICOCHET!', '#fde047', 1.0);
+        }
       } else if (diff >= abil.directionalArmor.rearArcRad) {
         dmg *= abil.directionalArmor.rearMult;
         isRearHit = true;
@@ -1025,8 +1233,15 @@ class OutpostSim {
     const cos = Math.cos(ang), sin = Math.sin(ang);
     const perpX = -sin, perpY = cos;
     const lv = p.weaponLv;
+    const arch = v.archetype || 'spread';
 
+    p.recoilOffset = (p.vehicle === 'tank' || p.vehicle === 'mech') ? 1.0 : 0.45;
     this.addFlash(p.x + cos * 24, p.y + sin * 24, 42, v.accent || '#fde047', 0.08);
+    this.emitFx({
+      kind: 'muzzle', slot: p.slot,
+      x: Math.round(p.x + cos * 26), y: Math.round(p.y + sin * 26),
+      angle: ang, heavy: p.vehicle === 'tank', archetype: arch, weaponLv: lv,
+    });
 
     const addProj = (opts) => {
       this.projectiles.push(Object.assign({
@@ -1035,14 +1250,16 @@ class OutpostSim {
         ownerSlot: p.slot,
         isAir: v.isAir,
         isHeavy: false,
+        archetype: arch,
+        weaponLv: lv,
         x: p.x + cos * 22,
         y: p.y + sin * 22,
         vx: cos * v.projSpeed,
         vy: sin * v.projSpeed,
         dmg: v.dmg * (1 + (lv - 1) * 0.22),
-        radius: 5,
+        radius: 4 + lv,
         life: 1.1,
-        color: '#fde047',
+        color: (WEAPON_ARCHETYPES[arch] && WEAPON_ARCHETYPES[arch].color) || '#fde047',
         splash: 0,
         homing: false,
         kind: 'bullet',
@@ -1104,29 +1321,81 @@ class OutpostSim {
         }
       }
     } else if (p.vehicle === 'tank') {
-      this.emit('sfx', 'cannon');
       const barrels = p.mods.twin_barrel ? [-9, 9] : [0];
-      const isMortar = !!p.mods.mortar;
+      const hasMortarMod = !!p.mods.mortar;
       const isSiege = p.siegeMode === 2;
       const sCfg = CLASS_ABILITIES.tank.resource;
-      for (const b of barrels) {
-        const baseDmg = isMortar ? 98 : (v.dmg * (1 + (lv - 1) * 0.22));
-        addProj({
-          x: p.x + cos * 28 + perpX * b,
-          y: p.y + sin * 28 + perpY * b,
-          vx: cos * (isSiege ? sCfg.siegeProjSpeed : (isMortar ? 540 : v.projSpeed)),
-          vy: sin * (isSiege ? sCfg.siegeProjSpeed : (isMortar ? 540 : v.projSpeed)),
-          dmg: isSiege ? baseDmg * sCfg.siegeDmgMult : baseDmg,
-          radius: isSiege ? 10 : (isMortar ? 9 : 7),
-          splash: isSiege ? Math.max(sCfg.siegeSplash, isMortar ? 135 : 0) : (isMortar ? 120 : 64),
-          life: isSiege ? sCfg.siegeLife : 1.1,
-          color: isSiege ? '#fb923c' : (isMortar ? '#fb923c' : '#facc15'),
-          kind: isSiege ? 'siege_shell' : 'shell',
-          isHeavy: true,
-        });
+      if (isSiege) {
+        // v0.4.0 Deterministic ballistic arcing Siege Mortar (skips walls in flight, ground-only splash)
+        this.emit('sfx', 'mortar');
+        const inp = this.inputs[p.slot] || { aimX: p.x + cos * 440, aimY: p.y + sin * 440 };
+        let dx = (inp.aimX != null ? inp.aimX : (p.x + cos * 440)) - p.x;
+        let dy = (inp.aimY != null ? inp.aimY : (p.y + sin * 440)) - p.y;
+        let dist = Math.hypot(dx, dy);
+        if (dist < 10) { dx = cos * 440; dy = sin * 440; dist = 440; }
+        const clampedDist = clamp(dist, sCfg.mortarMinRange || 160, sCfg.mortarMaxRange || 760);
+        const dirX = dx / dist, dirY = dy / dist;
+        const baseTx = clamp(p.x + dirX * clampedDist, 36, this.worldW - 36);
+        const baseTy = clamp(p.y + dirY * clampedDist, 80, this.worldH - 165);
+        const flightTicks = Math.max(12, Math.round(clamp(clampedDist / (sCfg.mortarSpeed || 620), sCfg.mortarMinFlight || 0.55, sCfg.mortarMaxFlight || 1.25) * 60));
+        const peakH = Math.round(clamp(clampedDist * 0.28, sCfg.mortarPeakMin || 70, sCfg.mortarPeakMax || 200));
+        const splashR = Math.max(sCfg.siegeSplash || 120, hasMortarMod ? 140 : 0);
+        const baseDmg = hasMortarMod ? 98 : (v.dmg * (1 + (lv - 1) * 0.22));
+        for (const b of barrels) {
+          const sx = p.x + cos * 28 + perpX * b;
+          const sy = p.y + sin * 28 + perpY * b;
+          const tx = clamp(baseTx + perpX * b * 2, 36, this.worldW - 36);
+          const ty = clamp(baseTy + perpY * b * 2, 80, this.worldH - 165);
+          this.projectiles.push({
+            id: this.nextEntId++,
+            fromPlayer: true,
+            ownerSlot: p.slot,
+            isAir: false,
+            isHeavy: true,
+            isMortar: true,
+            groundOnly: true,
+            archetype: 'spread',
+            weaponLv: lv,
+            kind: 'mortar',
+            startX: sx, startY: sy, sx, sy,
+            targetX: tx, targetY: ty, tx, ty,
+            x: sx, y: sy, z: 0,
+            vx: 0, vy: 0,
+            t0: this.tick,
+            flightTicks,
+            arcT: 0, u: 0,
+            peakH, peakZ: peakH,
+            dmg: baseDmg * (sCfg.siegeDmgMult || 1.65),
+            radius: 10,
+            splash: splashR, splashR, blastR: splashR,
+            life: (flightTicks / 60) + 0.5,
+            color: '#fb923c',
+            homing: false,
+          });
+        }
+        this.addSmoke(p.x + cos * 28, p.y + sin * 28, 2, 10, 16, 0.6, 1.1, false);
+        this.shake = Math.max(this.shake, 6);
+      } else {
+        this.emit('sfx', 'cannon');
+        for (const b of barrels) {
+          const baseDmg = hasMortarMod ? 98 : (v.dmg * (1 + (lv - 1) * 0.22));
+          addProj({
+            x: p.x + cos * 28 + perpX * b,
+            y: p.y + sin * 28 + perpY * b,
+            vx: cos * (hasMortarMod ? 540 : v.projSpeed),
+            vy: sin * (hasMortarMod ? 540 : v.projSpeed),
+            dmg: baseDmg,
+            radius: hasMortarMod ? 9 : (6 + Math.min(2, lv)),
+            splash: hasMortarMod ? 120 : 64,
+            life: 1.1,
+            color: hasMortarMod ? '#fb923c' : '#facc15',
+            kind: 'shell',
+            isHeavy: true,
+          });
+        }
+        this.addSmoke(p.x + cos * 28, p.y + sin * 28, 1, 8, 14, 0.5, 0.9, false);
+        this.shake = Math.max(this.shake, 3);
       }
-      this.addSmoke(p.x + cos * 28, p.y + sin * 28, 1, 8, 14, 0.5, 0.9, false);
-      this.shake = Math.max(this.shake, isSiege ? 5 : 3);
     } else if (p.vehicle === 'mech') {
       this.emit('sfx', 'mg');
       const mCfg = CLASS_ABILITIES.mech.resource;
@@ -1399,7 +1668,7 @@ class OutpostSim {
           p.hp = v.maxHp;
           p.shield = 40;
           p.invuln = 2.5;
-          p.x = 760 + (p.slot % 2) * 80;
+          p.x = this.centerX - 40 + (p.slot % 2) * 80;
           p.y = this.checkpointY;
           p.insideBuildingId = null;
           this.addPopup(p.x, p.y - 30, p.name + ' DEPLOYED!', p.color, 1.25);
@@ -1419,6 +1688,12 @@ class OutpostSim {
       if (p.teslaCd > 0) p.teslaCd = Math.max(0, p.teslaCd - dt);
       if (p.reactiveCd > 0) p.reactiveCd = Math.max(0, p.reactiveCd - dt);
       if (p.hitFlash > 0) p.hitFlash = Math.max(0, p.hitFlash - dt);
+      if (p.recoilOffset > 0) p.recoilOffset = p.recoilOffset > 0.005 ? p.recoilOffset * Math.exp(-12 * dt) : 0;
+      if (p._ricochetPopupCd > 0) p._ricochetPopupCd = Math.max(0, p._ricochetPopupCd - dt);
+      if (p.medalChainTimer > 0) {
+        p.medalChainTimer = Math.max(0, p.medalChainTimer - dt);
+        if (p.medalChainTimer <= 0) p.medalChain = 0;
+      }
 
       // Tank Siege Mode transition & auto Spider Mines
       if (p.vehicle === 'tank') {
@@ -1471,6 +1746,7 @@ class OutpostSim {
 
       p.rotorAngle += dt * 24;
       p.aimAngle = Math.atan2(inp.aimY - p.y, inp.aimX - p.x);
+      p.turretAngle = p.aimAngle;
 
       // Rising-edge + double-tap detection for BOMB (Special) and BOOST (zero new touch buttons)
       const specialRise = !!(inp.special && !this._prevSpecial[p.slot]);
@@ -1572,14 +1848,28 @@ class OutpostSim {
 
       p.vx = mx * speed;
       p.vy = my * speed;
-      p.x = clamp(p.x + p.vx * dt, 36, WORLD_W - 36);
-      p.y = clamp(p.y + p.vy * dt, 80, WORLD_H - 165);
+      p.x = clamp(p.x + p.vx * dt, 36, this.worldW - 36);
+      p.y = clamp(p.y + p.vy * dt, 80, this.worldH - 165);
 
-      if (Math.hypot(p.vx, p.vy) > 15) {
-        const targetHull = Math.atan2(p.vy, p.vx);
-        p.hullAngle += angleDiff(p.hullAngle, targetHull) * Math.min(1, dt * 12);
+      const moveSpd = Math.hypot(p.vx, p.vy);
+      const tCfg = CLASS_ABILITIES.tank.resource;
+      const siegeLocked = (p.vehicle === 'tank' && p.siegeMode > 0);
+      p.isReversing = false;
+      if (!siegeLocked && moveSpd > (tCfg.hullMoveEps || 15)) {
+        let targetHull = Math.atan2(p.vy, p.vx);
+        const allowReverseFlip = (p.vehicle === 'tank') && (p.reverseFlip != null ? !!p.reverseFlip : !!tCfg.reverseFlip);
+        if (allowReverseFlip && Math.abs(angleDiff(p.hullAngle, targetHull)) > (tCfg.reverseArc || 2.36)) {
+          targetHull += Math.PI;
+          p.isReversing = true;
+        }
+        const diff = angleDiff(p.hullAngle, targetHull);
+        const turnRate = p.vehicle === 'tank' ? (tCfg.hullTurnRate || 5.5) : 10.0;
+        const maxStep = turnRate * dt;
+        p.hullAngle += clamp(diff * Math.min(1, dt * 12), -maxStep, maxStep);
+        const fwdDot = p.vx * Math.cos(p.hullAngle) + p.vy * Math.sin(p.hullAngle);
+        p.trackPhase = (p.trackPhase || 0) + fwdDot * dt;
         p.walkPhase += dt * 11;
-        p.treadDist += Math.hypot(p.vx, p.vy) * dt;
+        p.treadDist += moveSpd * dt;
         if (p.vehicle === 'tank' && p.treadDist > 24) {
           p.treadDist = 0;
           this.addDecal('tread', p.x, p.y, p.hullAngle, 22, 0.36);
@@ -1603,7 +1893,7 @@ class OutpostSim {
 
         // Crushable dark tactical pine trees
         if (v.canCrush) {
-          for (const tr of this.trees) {
+          for (const tr of this._queryBandTrees(p.y - 64, p.y + 64)) {
             if (tr.crushed) continue;
             if (Math.hypot(p.x - tr.x, p.y - tr.y) < v.radius + tr.r * 0.7) {
               tr.crushed = true;
@@ -1616,7 +1906,7 @@ class OutpostSim {
           }
         }
 
-        for (const s of this.structures) {
+        for (const s of this._queryBandStructures(p.y - 180, p.y + 180)) {
           if (s.destroyed) continue;
           if (!circleRectHit(p.x, p.y, v.radius, s.x, s.y, s.w, s.h)) continue;
 
@@ -1796,14 +2086,17 @@ class OutpostSim {
   }
 
   _updateEnemies(dt) {
-    for (const e of this.enemies) {
+    for (let ei = this.enemies.length - 1; ei >= 0; ei--) {
+      const e = this.enemies[ei];
       const t = ENEMY_TYPES[e.type] || ENEMY_TYPES.jeep;
       if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt);
+      if (e.recoilOffset > 0) e.recoilOffset = e.recoilOffset > 0.005 ? e.recoilOffset * Math.exp(-12 * dt) : 0;
+      if (e.wakeTimer > 0) e.wakeTimer = Math.max(0, e.wakeTimer - dt);
       if (e.paintTimer > 0) {
         e.paintTimer = Math.max(0, e.paintTimer - dt);
         if (e.paintTimer <= 0) e.paintedBy = -1;
       }
-      if (e.isBoss && e.ventTimer > 0 && e.ventTimer < 900) {
+      if ((e.isBoss || e.isMiniBoss) && e.ventTimer > 0 && e.ventTimer < 900) {
         e.ventTimer = Math.max(0, e.ventTimer - dt);
         if (e.ventTimer <= 0 && (!e.subsystems || !e.subsystems.every(sb => sb.destroyed))) {
           e.ventOpen = false;
@@ -1822,22 +2115,60 @@ class OutpostSim {
       }
 
       if (e.type === 'convoy') {
-        e.vx = e.convoyDir * t.speed;
-        e.vy = 0;
-        e.x += e.vx * dt;
-        e.angle = e.convoyDir > 0 ? 0 : Math.PI;
-        if (e.x < 160) e.convoyDir = 1;
-        if (e.x > WORLD_W - 160) e.convoyDir = -1;
+        e.sleeping = false;
+        if (e.convoyRoute) {
+          e.convoyTimer = (e.convoyTimer != null ? e.convoyTimer : 14) - dt;
+          if (e.convoyRoute === 'north') {
+            e.vx = 0; e.vy = -t.speed; e.angle = -Math.PI * 0.5;
+          } else if (e.convoyRoute === 'south') {
+            e.vx = 0; e.vy = t.speed; e.angle = Math.PI * 0.5;
+          } else {
+            e.vx = t.speed; e.vy = 0; e.angle = 0;
+          }
+          e.hullAngle = e.angle;
+          e.x += e.vx * dt;
+          e.y += e.vy * dt;
+          const escaped =
+            e.convoyTimer <= 0 ||
+            (e.convoyRoute === 'north' && e.convoyExitY != null && e.y <= e.convoyExitY) ||
+            (e.convoyRoute === 'south' && e.convoyExitY != null && e.y >= e.convoyExitY) ||
+            (e.convoyRoute === 'cross' && e.convoyExitX != null && e.x >= e.convoyExitX);
+          if (escaped) {
+            this.enemies.splice(ei, 1);
+            this.convoyEscaped++;
+            if (this.convoyActive && !this.enemies.some(o => o.type === 'convoy')) {
+              this.convoyActive = false;
+              this.emit('toast', 'CONVOY ESCAPED THE SECTOR!');
+            }
+          }
+        } else {
+          e.vx = e.convoyDir * t.speed;
+          e.vy = 0;
+          e.x += e.vx * dt;
+          e.angle = e.convoyDir > 0 ? 0 : Math.PI;
+          e.hullAngle = e.angle;
+          if (e.x < 160) e.convoyDir = 1;
+          if (e.x > this.worldW - 160) e.convoyDir = -1;
+        }
         continue;
       }
 
-      let target = null, bestD = Infinity;
+      let target = null, bestD = Infinity, minDY = Infinity;
       for (const p of this.players) {
         if (!p.alive) continue;
+        const dy = Math.abs(p.y - e.y);
+        if (dy < minDY) minDY = dy;
         const d = Math.hypot(p.x - e.x, p.y - e.y);
         if (d < bestD) { bestD = d; target = p; }
       }
-      if (!target || bestD > 1100) { e.telegraph = null; continue; }
+      const sleepDist = typeof ENEMY_SLEEP_DIST !== 'undefined' ? ENEMY_SLEEP_DIST : 1150;
+      if (!e.isBoss && !e.isMiniBoss && e.wakeTimer <= 0 && (!target || minDY > sleepDist)) {
+        e.sleeping = true;
+        e.telegraph = null;
+        continue;
+      }
+      e.sleeping = false;
+      if (!target || bestD > 1200) { e.telegraph = null; continue; }
 
       const angTo = Math.atan2(target.y - e.y, target.x - e.x);
       e.turretAngle = angTo;
@@ -1884,7 +2215,7 @@ class OutpostSim {
         e.angle = moveAng;
 
         if (!e.isAir) {
-          for (const s of this.structures) {
+          for (const s of this._queryBandStructures(e.y - 160, e.y + 160)) {
             if (s.destroyed || s.kind === 'crushable') continue;
             if (e.isBoss && s.kind === 'wall') {
               if (circleRectHit(e.x, e.y, e.radius, s.x, s.y, s.w, s.h)) this.damageStructure(s, 999, -1, e.x, e.y);
@@ -1967,6 +2298,20 @@ class OutpostSim {
   _updateProjectiles(dt) {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const pr = this.projectiles[i];
+      if (pr.isMortar || pr.kind === 'mortar') {
+        const u = clamp((this.tick - pr.t0) / Math.max(1, pr.flightTicks), 0, 1);
+        pr.arcT = u;
+        pr.u = u;
+        pr.x = pr.startX + (pr.targetX - pr.startX) * u;
+        pr.y = pr.startY + (pr.targetY - pr.startY) * u;
+        pr.z = 4 * pr.peakH * u * (1 - u);
+        if (u >= 1) {
+          this.explodeGround(pr.targetX, pr.targetY, pr.splashR || pr.splash || 120, pr.dmg, pr.ownerSlot, pr.color || '#fb923c');
+          this.projectiles.splice(i, 1);
+        }
+        continue;
+      }
+
       pr.life -= dt;
       if (pr.life <= 0) { this.projectiles.splice(i, 1); continue; }
 
@@ -1993,7 +2338,7 @@ class OutpostSim {
 
       pr.x += pr.vx * dt;
       pr.y += pr.vy * dt;
-      if (pr.x < 0 || pr.x > WORLD_W || pr.y < 0 || pr.y > WORLD_H) {
+      if (pr.x < 0 || pr.x > this.worldW || pr.y < 0 || pr.y > this.worldH) {
         this.projectiles.splice(i, 1);
         continue;
       }
@@ -2029,7 +2374,7 @@ class OutpostSim {
 
       if (hit) { this.projectiles.splice(i, 1); continue; }
 
-      for (const s of this.structures) {
+      for (const s of this._queryBandStructures(pr.y - 160, pr.y + 160)) {
         if (s.destroyed) continue;
         // QA Fix: Air units (Heli / VTOL / air enemies) fly over building roofs — their shots pass over roofs
         // instead of getting eaten by structures beneath them (still hit explosive silos/barrels/transformers!)
@@ -2131,23 +2476,42 @@ class OutpostSim {
   }
 
   _updateCorridorDirector(dt) {
-    let minY = 5300;
+    let minY = this.startY;
     for (const p of this.players) {
       if (p.alive && p.y < minY) minY = p.y;
     }
     if (minY < this.furthestY) this.furthestY = minY;
-    this.progressPct = Math.round(clamp(((5300 - this.furthestY) / (5300 - 260)) * 100, 0, 100));
+    const span = Math.max(1, this.startY - this.extractY);
+    this.progressPct = Math.round(clamp(((this.startY - this.furthestY) / span) * 100, 0, 100));
+
+    for (const sec of this.sectors) {
+      if (minY >= sec.y0 && minY <= sec.y1 && sec.id !== this.currentSectorId) {
+        this.currentSectorId = sec.id;
+        if (sec.banner) this.emit('toast', sec.banner);
+        break;
+      }
+    }
 
     for (const enc of this.encounters) {
       if (!enc.triggered && minY <= enc.triggerY) {
         enc.triggered = true;
         for (const spec of enc.enemies) {
-          this.spawnEnemy(spec.type, spec.x, spec.y);
+          this.spawnEnemy(spec.type, spec.x, spec.y, spec);
+        }
+        if (enc.isMiniBossEncounter) {
+          this.miniBossSpawned = true;
+          this.emit('sfx', 'bigboom');
+          if (enc.miniBossBanner) this.emit('toast', enc.miniBossBanner);
+        }
+        if (enc.isConvoyAmbush) {
+          this.convoyActive = true;
+          this.emit('sfx', 'convoy');
+          if (enc.convoyBanner) this.emit('toast', enc.convoyBanner);
         }
       }
     }
 
-    if (!this.bossSpawned && minY <= 1180) {
+    if (!this.bossSpawned && minY <= this.bossTriggerY) {
       this.spawnStageBoss();
     }
   }
@@ -2156,6 +2520,9 @@ class OutpostSim {
     if (this.missionCleared) return 'MISSION COMPLETE!';
     if (this.extractActive) return 'REACH NORTH EXTRACTION PAD!';
     if (this.bossSpawned && !this.bossDefeated) return 'DESTROY ' + this.mission.bossName;
+    const mb = this.enemies.find(e => e.isMiniBoss);
+    if (mb) return 'DEFEAT ' + this.mission.miniBossName;
+    if (this.convoyActive) return 'INTERCEPT SUPPLY CONVOY! (' + this.progressPct + '%)';
     return 'PUSH NORTH TO ' + this.mission.name + ' HQ (' + this.progressPct + '%)';
   }
 
@@ -2166,11 +2533,109 @@ class OutpostSim {
     }
     const boss = this.enemies.find(e => e.isBoss);
     if (boss) return [{ x: boss.x, y: boss.y, label: 'BOSS', color: '#f43f5e' }];
-    return [{ x: 800, y: 560, label: 'NORTH HQ', color: '#facc15' }];
+    const mb = this.enemies.find(e => e.isMiniBoss);
+    if (mb) return [{ x: mb.x, y: mb.y, label: 'MINI-BOSS', color: '#fb923c' }];
+    return [{ x: this.centerX, y: this.bossY, label: 'NORTH HQ', color: '#facc15' }];
   }
 
-  // Compact v0.3.0 Snapshot (<= 4 KB even under heavy 4-player combat)
+  // Compact v0.4.0 Snapshot (NET_PROTOCOL_VER = 4, guaranteed <= 4,096 B even in 4P combat)
+  _nearestPlayerDistSq(x, y) {
+    let best = Infinity;
+    for (let i = 0; i < this.players.length; i++) {
+      const p = this.players[i];
+      const dx = p.x - x, dy = p.y - y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < best) best = d2;
+    }
+    return best;
+  }
+
   getSnapshot() {
+    const fl =
+      (this.bossSpawned ? 1 : 0) |
+      (this.bossDefeated ? 2 : 0) |
+      (this.extractActive ? 4 : 0) |
+      (this.missionCleared ? 8 : 0) |
+      (this.miniBossSpawned ? 16 : 0) |
+      (this.miniBossDefeated ? 32 : 0);
+
+    const pl = this.players.map(p => {
+      const o = {
+        s: p.slot, v: p.vehicle, x: Math.round(p.x), y: Math.round(p.y),
+        ha: _packAng(p.hullAngle), aa: _packAng(p.aimAngle),
+        hp: Math.round(p.hp), sh: Math.round(p.shield),
+        al: p.alive ? 1 : 0, scg: p.specialCharges, wl: p.weaponLv,
+      };
+      if (p.respawnTimer > 0) o.rt = +p.respawnTimer.toFixed(1);
+      if (p.specialCd > 0) o.scd = +p.specialCd.toFixed(1);
+      if (p.boostCd > 0) o.bcd = +p.boostCd.toFixed(1);
+      if (p.boostTimer > 0) o.bt = +p.boostTimer.toFixed(2);
+      if (p.jumpZ > 0) o.jz = +p.jumpZ.toFixed(2);
+      if (p.wingmen > 0) o.wm = p.wingmen;
+      if (p.mods && Object.keys(p.mods).length) o.md = p.mods;
+      if (p.insideBuildingId) o.ib = p.insideBuildingId;
+      if (p.onPadId) o.op = p.onPadId;
+      if (p.siegeMode) o.sm = p.siegeMode;
+      if (p.heat > 0) o.ht = Math.round(p.heat);
+      if (p.overheatTimer > 0) o.oh = +p.overheatTimer.toFixed(1);
+      if (p.locks && p.locks.length) o.lk = p.locks.slice(0, 8);
+      if (p.recoilOffset > 0.05) o.rc = +p.recoilOffset.toFixed(2);
+      if (p.medalChain > 0) o.mc = p.medalChain;
+      return o;
+    });
+
+    const enSorted = this.enemies.slice().sort((a, b) => {
+      const pa = (a.isBoss || a.isMiniBoss || a.type === 'convoy') ? 0 : 1;
+      const pb = (b.isBoss || b.isMiniBoss || b.type === 'convoy') ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      return this._nearestPlayerDistSq(a.x, a.y) - this._nearestPlayerDistSq(b.x, b.y);
+    }).slice(0, 32);
+
+    const en = enSorted.map(e => {
+      const tpIdx = Math.max(0, ENEMY_TYPE_LIST.indexOf(e.type));
+      const row = [
+        e.id, tpIdx, Math.round(e.x), Math.round(e.y),
+        _packAng(e.angle), _packAng(e.turretAngle), Math.round(e.hp),
+      ];
+      const hasExtra = e.stunTimer > 0 || e.paintTimer > 0 || e.ventOpen || (e.subsystems && e.subsystems.length);
+      if (hasExtra) {
+        row.push(Math.round(e.stunTimer * 10));
+        row.push(Math.round(e.paintTimer * 10));
+        row.push(e.paintedBy >= 0 ? e.paintedBy : -1);
+        row.push(e.ventOpen ? 1 : 0);
+        if (e.subsystems && e.subsystems.length) row.push(e.subsystems.map(sb => Math.round(sb.hp)));
+      }
+      return row;
+    });
+
+    const mortars = [];
+    const flatProjs = [];
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const pr = this.projectiles[i];
+      if (pr.isMortar || pr.kind === 'mortar') {
+        mortars.push(pr);
+      } else if (this._nearestPlayerDistSq(pr.x, pr.y) <= 1300 * 1300) {
+        flatProjs.push(pr);
+      }
+    }
+    flatProjs.sort((a, b) => this._nearestPlayerDistSq(a.x, a.y) - this._nearestPlayerDistSq(b.x, b.y));
+    const pr = flatProjs.slice(0, 40).map(p => [
+      Math.round(p.x), Math.round(p.y), Math.round(p.vx), Math.round(p.vy),
+      Math.max(0, PROJ_COLORS.indexOf(p.color)),
+      Math.max(0, PROJ_KINDS.indexOf(p.kind)),
+    ]);
+
+    const pkSorted = this.pickups.slice()
+      .sort((a, b) => this._nearestPlayerDistSq(a.x, a.y) - this._nearestPlayerDistSq(b.x, b.y))
+      .slice(0, 20);
+    const pk = pkSorted.map(p => [p.id, p.type, Math.round(p.x), Math.round(p.y)]);
+
+    const sdList = this.structures
+      .filter(s => s.destroyed || s.stage > 0 || s.hp < s.maxHp)
+      .sort((a, b) => this._nearestPlayerDistSq(a.x + a.w * 0.5, a.y + a.h * 0.5) - this._nearestPlayerDistSq(b.x + b.w * 0.5, b.y + b.h * 0.5))
+      .slice(0, 44)
+      .map(s => [s.id, Math.round(s.hp), s.stage, s.destroyed ? 1 : 0]);
+
     const snap = {
       v: NET_PROTOCOL_VER,
       rid: this.resetId,
@@ -2180,44 +2645,28 @@ class OutpostSim {
       cb: this.combo,
       pg: this.progressPct,
       cp: this.checkpointY,
-      bo: +this.blackoutTimer.toFixed(1),
-      fl: (this.bossSpawned ? 1 : 0) | (this.bossDefeated ? 2 : 0) | (this.extractActive ? 4 : 0) | (this.missionCleared ? 8 : 0),
-      pl: this.players.map(p => ({
-        s: p.slot, v: p.vehicle, x: Math.round(p.x), y: Math.round(p.y),
-        ha: +p.hullAngle.toFixed(2), aa: +p.aimAngle.toFixed(2),
-        hp: Math.round(p.hp), sh: Math.round(p.shield),
-        al: p.alive ? 1 : 0, rt: +p.respawnTimer.toFixed(1),
-        scd: +p.specialCd.toFixed(1), scg: p.specialCharges,
-        bcd: +p.boostCd.toFixed(1), bt: +p.boostTimer.toFixed(2),
-        jz: +p.jumpZ.toFixed(2), wl: p.weaponLv, wm: p.wingmen,
-        md: p.mods, ib: p.insideBuildingId || 0, op: p.onPadId || 0,
-        sm: p.siegeMode, ht: Math.round(p.heat), oh: +p.overheatTimer.toFixed(1),
-        lk: p.locks && p.locks.length ? p.locks.slice(0, 8) : undefined,
-      })),
-      en: this.enemies.slice(0, 48).map(e => {
-        const o = {
-          id: e.id, tp: e.type, x: Math.round(e.x), y: Math.round(e.y),
-          a: +e.angle.toFixed(2), ta: +e.turretAngle.toFixed(2),
-          hp: Math.round(e.hp), st: +e.stunTimer.toFixed(1),
-        };
-        if (e.paintTimer > 0) { o.pt = +e.paintTimer.toFixed(1); o.pb = e.paintedBy; }
-        if (e.subsystems) { o.sb = e.subsystems.map(s => Math.round(s.hp)); o.vo = e.ventOpen ? 1 : 0; }
-        return o;
-      }),
-      pr: this.projectiles.slice(0, 64).map(pr => [
-        Math.round(pr.x), Math.round(pr.y), Math.round(pr.vx), Math.round(pr.vy),
-        pr.radius,
-        Math.max(0, PROJ_COLORS.indexOf(pr.color)),
-        Math.max(0, PROJ_KINDS.indexOf(pr.kind)),
-      ]),
-      pk: this.pickups.slice(0, 24).map(pk => [pk.id, pk.type, Math.round(pk.x), Math.round(pk.y)]),
-      sd: this.structures
-        .filter(s => s.destroyed || s.stage > 0 || s.hp < s.maxHp)
-        .map(s => [s.id, Math.round(s.hp), s.stage, s.destroyed ? 1 : 0]),
-      dl: this.netDeltaLog.slice(-24),
+      fl,
+      pl,
+      en,
+      pr,
+      pk,
+      sd: sdList,
+      dl: this.netDeltaLog.slice(-20),
     };
+    if (this.blackoutTimer > 0) snap.bo = +this.blackoutTimer.toFixed(1);
+    if (mortars.length) {
+      snap.mt = mortars.slice(0, 12).map(m => [
+        m.id, m.ownerSlot,
+        Math.round(m.startX), Math.round(m.startY),
+        Math.round(m.targetX), Math.round(m.targetY),
+        Math.max(0, m.t0 + m.flightTicks - this.tick),
+        m.flightTicks,
+        Math.round(m.splashR || m.splash || 120),
+        Math.round(m.peakH || 95),
+      ]);
+    }
     if (this.mines.length) {
-      snap.mn = this.mines.map(m => [m.id, m.ownerSlot, Math.round(m.x), Math.round(m.y), m.armed ? 1 : 0]);
+      snap.mn = this.mines.slice(0, 12).map(m => [m.id, m.ownerSlot, Math.round(m.x), Math.round(m.y), m.armed ? 1 : 0]);
     }
     const brDmg = this.bridges.filter(b => !b.spine && (b.state === 'ford' || b.hp < b.maxHp));
     if (brDmg.length) {
@@ -2225,10 +2674,10 @@ class OutpostSim {
     }
     const dtDirty = this.structures.filter(s => s.kind === 'drive_through' && (s.breaches.length > 0 || s.interiorProps.some(ip => ip.destroyed)));
     if (dtDirty.length) {
-      snap.dt = dtDirty.map(s => {
+      snap.dt = dtDirty.slice(0, 10).map(s => {
         let mask = 0;
         for (let i = 0; i < s.interiorProps.length; i++) if (s.interiorProps[i].destroyed) mask |= (1 << i);
-        return [s.id, s.breaches.map(b => [Math.round(b.x), Math.round(b.y)]), mask];
+        return [s.id, s.breaches.slice(-6).map(b => [Math.round(b.x), Math.round(b.y)]), mask];
       });
     }
     const slDis = this.searchlights.filter(sl => sl.disabledTimer > 0);
@@ -2236,6 +2685,15 @@ class OutpostSim {
       snap.sl = slDis.map(sl => [sl.id, +sl.disabledTimer.toFixed(1)]);
     }
     if (this.clearInfo) snap.ci = this.clearInfo;
+
+    // Hard 4 KB packet budget guard
+    let bytes = JSON.stringify({ t: 'snap', d: snap }).length;
+    if (bytes > 3950 && snap.pr.length > 20) { snap.pr = snap.pr.slice(0, 20); bytes = JSON.stringify({ t: 'snap', d: snap }).length; }
+    if (bytes > 3950 && snap.sd.length > 24) { snap.sd = snap.sd.slice(0, 24); bytes = JSON.stringify({ t: 'snap', d: snap }).length; }
+    if (bytes > 3950 && snap.en.length > 20) { snap.en = snap.en.slice(0, 20); bytes = JSON.stringify({ t: 'snap', d: snap }).length; }
+    if (bytes > 3950 && snap.dl.length > 8)  { snap.dl = snap.dl.slice(-8);   bytes = JSON.stringify({ t: 'snap', d: snap }).length; }
+    if (bytes > 3950 && snap.pr.length > 10) { snap.pr = snap.pr.slice(0, 10); bytes = JSON.stringify({ t: 'snap', d: snap }).length; }
+    if (bytes > 3950 && snap.sd.length > 12) { snap.sd = snap.sd.slice(0, 12); }
     return snap;
   }
 
@@ -2243,12 +2701,8 @@ class OutpostSim {
     if (!snap) return false;
     const isNewSession = (snap.m != null && snap.m !== this.missionIdx) || (snap.rid != null && snap.rid !== this.resetId && snap.t <= 5);
     if (!isNewSession && snap.t <= this.lastSnapTick) {
-      // Same-tick final snapshot that newly carries mission clear is not a duplicate.
       const sameTickClear = snap.t === this.lastSnapTick && !!((snap.fl || 0) & 8) && !this.missionCleared;
-      if (!sameTickClear) {
-        // Drop out-of-order / stale snapshot
-        return false;
-      }
+      if (!sameTickClear) return false;
     }
 
     if (isNewSession) {
@@ -2274,21 +2728,30 @@ class OutpostSim {
     this.bossDefeated = !!(fl & 2);
     this.extractActive = !!(fl & 4);
     this.missionCleared = !!(fl & 8);
+    this.miniBossSpawned = !!(fl & 16);
+    this.miniBossDefeated = !!(fl & 32);
 
     const insideSet = new Set();
     for (const sp of (snap.pl || [])) {
       let p = this.players.find(pl => pl.slot === sp.s);
       if (!p) p = this.addPlayer(sp.s, sp.v, PLAYER_NAMES[sp.s]);
       const vDef = VEHICLES[sp.v] || VEHICLES.heli;
+      const dx = sp.x - p.x, dy = sp.y - p.y;
       p.vehicle = sp.v;
       p.maxHp = vDef.maxHp;
       p.x = sp.x; p.y = sp.y;
-      p.hullAngle = sp.ha; p.aimAngle = sp.aa;
+      p.hullAngle = _unpackAng(sp.ha);
+      p.aimAngle = _unpackAng(sp.aa);
+      p.turretAngle = p.aimAngle;
+      if (Math.hypot(dx, dy) > 0.5 && Math.hypot(dx, dy) < 120) {
+        p.trackPhase = (p.trackPhase || 0) + dx * Math.cos(p.hullAngle) + dy * Math.sin(p.hullAngle);
+      }
+      p.recoilOffset = sp.rc || 0;
       p.hp = sp.hp; p.shield = sp.sh;
-      p.alive = !!sp.al; p.respawnTimer = sp.rt;
-      p.specialCd = sp.scd; p.specialCharges = sp.scg;
-      p.boostCd = sp.bcd; p.boostTimer = sp.bt;
-      p.jumpZ = sp.jz; p.weaponLv = sp.wl; p.wingmen = sp.wm;
+      p.alive = !!sp.al; p.respawnTimer = sp.rt || 0;
+      p.specialCd = sp.scd || 0; p.specialCharges = sp.scg || 0;
+      p.boostCd = sp.bcd || 0; p.boostTimer = sp.bt || 0;
+      p.jumpZ = sp.jz || 0; p.weaponLv = sp.wl || 1; p.wingmen = sp.wm || 0;
       p.mods = sp.md || {};
       p.insideBuildingId = sp.ib || null;
       p.onPadId = sp.op || null;
@@ -2296,42 +2759,73 @@ class OutpostSim {
       p.heat = sp.ht || 0;
       p.overheatTimer = sp.oh || 0;
       p.locks = sp.lk || [];
+      p.medalChain = sp.mc || 0;
       if (p.insideBuildingId) insideSet.add(p.insideBuildingId);
     }
     this.players = this.players.filter(pl => (snap.pl || []).some(sp => sp.s === pl.slot));
 
-    // Update Drive-Thru roof cutaway alpha smoothly on guest
     for (const s of this.structures) {
       if (s.kind !== 'drive_through' || s.destroyed) continue;
       s.roofAlpha = insideSet.has(s.id) ? 0.14 : 1.0;
     }
 
-    this.enemies = (snap.en || []).map(se => {
-      const t = ENEMY_TYPES[se.tp] || ENEMY_TYPES.jeep;
-      const subsSpec = t.isBoss && BOSS_SUBSYSTEMS[t.id] ? BOSS_SUBSYSTEMS[t.id] : null;
+    this.enemies = (snap.en || []).map(arr => {
+      const tp = ENEMY_TYPE_LIST[arr[1]] || 'jeep';
+      const t = ENEMY_TYPES[tp] || ENEMY_TYPES.jeep;
+      const subsSpec = (t.isBoss || t.isMiniBoss) && BOSS_SUBSYSTEMS[t.id] ? BOSS_SUBSYSTEMS[t.id] : null;
+      const ang = _unpackAng(arr[4]);
+      const tur = _unpackAng(arr[5]);
+      const subsHp = arr[11] || null;
       return {
-        id: se.id, type: se.tp, x: se.x, y: se.y,
-        angle: se.a, turretAngle: se.ta,
-        hp: se.hp, maxHp: t.hp, stunTimer: se.st || 0,
-        radius: t.radius, isAir: t.isAir, isBoss: !!t.isBoss,
+        id: arr[0], type: tp, x: arr[2], y: arr[3],
+        angle: ang, hullAngle: ang, turretAngle: tur,
+        hp: arr[6], maxHp: t.hp,
+        stunTimer: (arr[7] || 0) / 10,
+        radius: t.radius, isAir: t.isAir, isBoss: !!t.isBoss, isMiniBoss: !!t.isMiniBoss,
         hitFlash: 0, rotorAngle: this.time * 18,
-        paintTimer: se.pt || 0, paintedBy: se.pb != null ? se.pb : -1,
-        ventOpen: !!se.vo,
-        subsystems: subsSpec && se.sb ? subsSpec.map((sb, idx) => ({
+        paintTimer: (arr[8] || 0) / 10,
+        paintedBy: arr[9] != null ? arr[9] : -1,
+        ventOpen: !!arr[10],
+        subsystems: subsSpec && subsHp ? subsSpec.map((sb, idx) => ({
           id: sb.id, name: sb.name, ox: sb.ox, oy: sb.oy,
-          hp: se.sb[idx] != null ? se.sb[idx] : 0, maxHp: sb.hp,
-          destroyed: (se.sb[idx] || 0) <= 0,
+          hp: subsHp[idx] != null ? subsHp[idx] : 0, maxHp: sb.hp,
+          destroyed: (subsHp[idx] || 0) <= 0,
         })) : null,
       };
     });
 
-    this.projectiles = (snap.pr || []).map(arr => ({
-      fromPlayer: true,
-      x: arr[0], y: arr[1], vx: arr[2], vy: arr[3],
-      radius: arr[4],
-      color: PROJ_COLORS[arr[5]] || '#fde047',
-      kind: PROJ_KINDS[arr[6]] || 'bullet',
-    }));
+    const projs = (snap.pr || []).map(arr => {
+      const kind = PROJ_KINDS[arr[5]] || 'bullet';
+      const defR = kind === 'shell' ? 7 : (kind === 'missile' ? 7 : (kind === 'siege_shell' ? 10 : 5));
+      return {
+        fromPlayer: true,
+        x: arr[0], y: arr[1], vx: arr[2], vy: arr[3],
+        radius: defR,
+        color: PROJ_COLORS[arr[4]] || '#fde047',
+        kind,
+      };
+    });
+    for (const m of (snap.mt || [])) {
+      const [id, ownerSlot, sx, sy, tx, ty, ticksLeft, flightTicks, splashR, peakH] = m;
+      const ft = Math.max(1, flightTicks || 30);
+      const u = clamp(1 - (ticksLeft / ft), 0, 1);
+      const pH = peakH || 95;
+      projs.push({
+        id, ownerSlot, fromPlayer: true,
+        isMortar: true, groundOnly: true, kind: 'mortar',
+        startX: sx, startY: sy, sx, sy,
+        targetX: tx, targetY: ty, tx, ty,
+        flightTicks: ft, arcT: u, u,
+        peakH: pH, peakZ: pH,
+        x: sx + (tx - sx) * u,
+        y: sy + (ty - sy) * u,
+        z: 4 * pH * u * (1 - u),
+        vx: 0, vy: 0,
+        radius: 10, splash: splashR || 120, splashR: splashR || 120, blastR: splashR || 120,
+        color: '#fb923c',
+      });
+    }
+    this.projectiles = projs;
 
     this.pickups = (snap.pk || []).map(arr => ({
       id: arr[0], type: arr[1], x: arr[2], y: arr[3],
@@ -2375,7 +2869,6 @@ class OutpostSim {
       if (sl) sl.disabledTimer = sld[1];
     }
 
-    // Apply ordered delta log entries (breaches, interiorProps, crushed trees, toasts, sfx, scars, mission_clear)
     const treeById = new Map(this.trees.map(tr => [tr.id, tr]));
     let gotClearDelta = false;
     for (const d of (snap.dl || [])) {
@@ -2409,7 +2902,13 @@ class OutpostSim {
       } else if (d.k === 'sf') {
         this.events.push({ type: 'sfx', data: d.v });
       } else if (d.k === 'sc') {
-        this.scarEvents.push({ seq: ++this.scarSeq, kind: d.kind, x: d.x, y: d.y, r: d.r, w: d.w, h: d.h, dir: d.dir });
+        const scEv = { seq: ++this.scarSeq, kind: d.kind, x: d.x, y: d.y, r: d.r || 0, w: d.w || 0, h: d.h || 0, dir: d.dir || null };
+        this.scarEvents.push(scEv);
+        this.scarLog.push(scEv);
+        if (this.scarLog.length > DESTRUCTION_CFG.scarLogCap) {
+          const dropIdx = this.scarLog.findIndex(st => st.kind === 'scorch');
+          this.scarLog.splice(dropIdx !== -1 ? dropIdx : 0, 1);
+        }
       } else if (d.k === 'mc') {
         gotClearDelta = true;
         this.clearInfo = { missionIdx: d.m, bonus: d.b, score: d.sc };

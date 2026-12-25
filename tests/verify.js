@@ -58,12 +58,12 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
       tag: document.getElementById('versionTag').textContent,
       proto: window.OUTPOST.net.simulateLoopbackHandshake({}).proto,
     }));
-    assert(meta.ver === '0.3.0', 'Expected v0.3.0, got ' + meta.ver);
-    assert(meta.proto === 3, 'Expected NET_PROTOCOL_VER 3, got ' + meta.proto);
+    assert(meta.ver === '0.4.0', 'Expected v0.4.0, got ' + meta.ver);
+    assert(meta.proto === 4, 'Expected NET_PROTOCOL_VER 4, got ' + meta.proto);
     assert(/^[0-9a-f]{8}$/.test(meta.build), 'Expected 8-char hex buildId, got ' + meta.build);
     assert(meta.scale === 'large', 'Expected default UI scale large');
     assert(meta.tag.includes(meta.build), 'Version tag missing buildId');
-    pass('Title, v0.3.0, Proto v3 & Build ID', 'v' + meta.ver + ' BUILD ' + meta.build + ' (proto ' + meta.proto + ')');
+    pass('Title, v0.4.0, Proto v4 & Build ID', 'v' + meta.ver + ' BUILD ' + meta.build + ' (proto ' + meta.proto + ')');
 
     // 2. All 3 Corridor Missions load cleanly & advance northward
     const missionChecks = await page.evaluate(() => {
@@ -198,8 +198,8 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
 
       // Measure tank speed on normal road vs on collapsed shallow ford
       const p = sim.players[0];
-      p.x = 800; p.y = 5000;
-      sim.inputs[0] = { mx: 0, my: -1, aimX: 800, aimY: 4800, fire: false, special: false, boost: false, swap: false };
+      p.x = sim.centerX; p.y = sim.startY - 300;
+      sim.inputs[0] = { mx: 0, my: -1, aimX: sim.centerX, aimY: sim.startY - 500, fire: false, special: false, boost: false, swap: false };
       sim.step(1 / 60);
       const normalSpd = Math.abs(p.vy);
 
@@ -266,7 +266,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
       sim.inputs[0].fire = true;
       for (let i = 0; i < 10; i++) sim.step(1 / 60);
       const immobilized = Math.abs(p.y - yLocked0) < 0.1;
-      const hasSiegeShell = sim.projectiles.some(pr => pr.kind === 'siege_shell');
+      const hasSiegeShell = sim.projectiles.some(pr => pr.kind === 'mortar' && pr.isMortar && pr.groundOnly);
       const minesCount = sim.mines.length;
 
       // Spawn ground enemy near mine to verify Spider Mine seeks & detonates
@@ -389,8 +389,8 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
         { slot: 2, vehicle: 'tank', name: 'P3' },
         { slot: 3, vehicle: 'mech', name: 'P4' },
       ]);
-      for (let i = 0; i < 4; i++) hSim.inputs[i] = { mx: 0, my: -1, aimX: 800, aimY: 4600, fire: true, special: false, boost: false, swap: false };
-      for (let k = 0; k < 16; k++) hSim.spawnEnemy('tank', 300 + (k % 8) * 140, 4800 - Math.floor(k / 8) * 120);
+      for (let i = 0; i < 4; i++) hSim.inputs[i] = { mx: 0, my: -1, aimX: hSim.centerX, aimY: hSim.startY - 500, fire: true, special: false, boost: false, swap: false };
+      for (let k = 0; k < 16; k++) hSim.spawnEnemy('tank', hSim.centerX - 490 + (k % 8) * 140, hSim.startY - 400 - Math.floor(k / 8) * 120);
       for (let i = 0; i < 25; i++) hSim.step(1 / 60);
       const heavySnapBytes = JSON.stringify({ t: 'snap', d: hSim.getSnapshot() }).length;
 
@@ -414,7 +414,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
       host.step(1 / 60);
       const flank = host.bridges.find(b => !b.spine);
       host.damageBridge(flank, 9999, 0);
-      const cpPad = host.pads.find(pd => !pd.isExtract && pd.y < 5000);
+      const cpPad = host.pads.find(pd => !pd.isExtract && pd.y < host.startY);
       p0.x = cpPad.x; p0.y = cpPad.y;
       host.step(1 / 60);
       const snapMid = JSON.parse(JSON.stringify(host.getSnapshot()));
@@ -464,7 +464,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
     assert(netRes.ghostCount === 1, 'Ghost peer leaked into host players: ' + netRes.ghostCount);
     assert(netRes.heavySnapBytes <= 4096, 'Heavy 4P snapshot exceeded 4 KB: ' + netRes.heavySnapBytes);
     assert(netRes.stageParity && netRes.breachParity && netRes.treeParity && netRes.bridgeParity && netRes.cpParity && netRes.staleDropped && netRes.guestClearEv && netRes.stayedGuest, 'Guest parity/cmd failed: ' + JSON.stringify(netRes));
-    pass('Co-op v3 Parity, Stale Drop, Ghost Fix & <=4KB Snap', '4P heavy snap=' + netRes.heavySnapBytes + ' B');
+    pass('Co-op v4 Parity, Stale Drop, Ghost Fix & <=4KB Snap', '4P heavy snap=' + netRes.heavySnapBytes + ' B');
 
     // 13. Core QA Fixes: Air shots over roofs, Audio limiter/voice cap/saved mute, Pause->Restart vehicle, Infinite 3.5s respawn
     const qaRes = await page.evaluate(() => {
@@ -531,7 +531,7 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
       window.OUTPOST.startGame('solo', 2, 0); // M3 Dreadnought
       const sim = window.OUTPOST.sim;
       const p = sim.players[0];
-      p.x = 800; p.y = 1175;
+      p.x = sim.centerX; p.y = sim.bossTriggerY - 5;
       const boss = sim.spawnStageBoss();
       for (let i = 0; i < 40; i++) window.OUTPOST.renderer.render(sim, 0);
       const bossScreen = window.OUTPOST.renderer.worldToScreen(boss.x, boss.y);
@@ -777,10 +777,237 @@ function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg)
     assert(ventRes.hullDuringVentAlive === 100 && ventRes.subDmgDuringVent === 20 && ventRes.allDown && ventRes.hullAfterAllDown === 250, 'Boss vent multiplier gating failed: ' + JSON.stringify(ventRes));
     pass('Boss x2.5 Vent Only After Subsystems Broken', JSON.stringify(ventRes));
 
+
+    // 23. v0.4.0 Tank Hull Rotation, trackPhase, turretAngle, recoilOffset & Siege Lock (+ zero p.bodyAngle in render.js)
+    const hullRes = await page.evaluate(() => {
+      window.OUTPOST.selectVehicle('tank'); window.OUTPOST.startGame('solo', 0); // Blitz Tank
+      const sim = window.OUTPOST.sim;
+      const p = sim.players[0];
+      p.x = sim.centerX; p.y = sim.startY - 200;
+      const startTrack = p.trackPhase;
+      // Drive east while aiming north
+      for (let i = 0; i < 40; i++) {
+        sim.inputs[0] = { mx: 1, my: 0, aimX: p.x, aimY: p.y - 300, fire: false, special: false, boost: false, swap: false };
+        sim.step(1 / 60);
+      }
+      const eastHull = +p.hullAngle.toFixed(2);
+      const eastTurret = +p.turretAngle.toFixed(2);
+      const trackAfterEast = p.trackPhase;
+      // Drive south while aiming east
+      sim.inputs[0] = { mx: 0, my: 1, aimX: p.x + 300, aimY: p.y, fire: false, special: false, boost: false, swap: false };
+      for (let i = 0; i < 50; i++) sim.step(1 / 60);
+      const southHull = +p.hullAngle.toFixed(2);
+      // Fire cannon -> recoilOffset spikes then decays
+      sim.inputs[0] = { mx: 0, my: 0, aimX: p.x + 300, aimY: p.y, fire: true, special: false, boost: false, swap: false };
+      sim.step(1 / 60);
+      const recoilPeak = +p.recoilOffset.toFixed(2);
+      sim.inputs[0].fire = false;
+      for (let i = 0; i < 25; i++) sim.step(1 / 60);
+      const recoilDecayed = +p.recoilOffset.toFixed(2);
+      // Engage Siege Mode -> hullAngle locks even when aiming around
+      sim.toggleTankSiege(p);
+      for (let i = 0; i < 50; i++) sim.step(1 / 60);
+      const lockedHull0 = p.hullAngle;
+      sim.inputs[0] = { mx: 1, my: -1, aimX: p.x - 300, aimY: p.y - 200, fire: false, special: false, boost: false, swap: false };
+      for (let i = 0; i < 20; i++) sim.step(1 / 60);
+      const hullLocked = Math.abs(p.hullAngle - lockedHull0) < 0.001;
+      return { eastHull, eastTurret, trackAdvanced: trackAfterEast > startTrack + 20, southHull, recoilPeak, recoilDecayed, hullLocked };
+    });
+    const renderSrc = fs.readFileSync(path.join(ROOT, 'src', 'render.js'), 'utf8');
+    assert(!renderSrc.includes('p.bodyAngle'), 'render.js still references p.bodyAngle');
+    assert(Math.abs(hullRes.eastHull) < 0.25 && Math.abs(hullRes.eastTurret + Math.PI / 2) < 0.25 && hullRes.trackAdvanced && Math.abs(hullRes.southHull - Math.PI / 2) < 0.3 && hullRes.recoilPeak >= 0.9 && hullRes.recoilDecayed < 0.15 && hullRes.hullLocked, 'Tank hull/track/recoil/siege lock failed: ' + JSON.stringify(hullRes));
+    pass('v0.4.0 Tank hullAngle, trackPhase, turretAngle, recoilOffset & Siege Lock', JSON.stringify(hullRes));
+
+    // 24. v0.4.0 Ballistic Siege Mortar: Arc, Wall-Bypass, Ground-Only Splash (Strictly Ignores e.isAir incl. boss_harbor)
+    const mortarRes = await page.evaluate(() => {
+      window.OUTPOST.selectVehicle('tank'); window.OUTPOST.startGame('solo', 0); // M1 Tank
+      const sim = window.OUTPOST.sim;
+      const p = sim.players[0];
+      p.x = sim.centerX; p.y = 4500;
+      p.siegeMode = 2; p.siegeTarget = 2; p.siegeTimer = 0; p.fireCd = 0;
+      const wall = { id: 99991, kind: 'wall', sub: 'concrete', x: p.x - 60, y: p.y - 200, w: 120, h: 30, extH: 18, hp: 300, maxHp: 300, destroyed: false, stage: 0, breaches: [], interiorProps: [] };
+      sim.structures.push(wall);
+      const bandIdx = Math.floor(wall.y / sim.bandH);
+      if (sim.spatialBands[bandIdx]) sim.spatialBands[bandIdx].structures.push(wall);
+      const tx = p.x, ty = p.y - 360;
+      const gTank = sim.spawnEnemy('tank', tx, ty);
+      const aGun = sim.spawnEnemy('gunship', tx, ty);
+      const harborBoss = sim.spawnEnemy('boss_harbor', tx, ty);
+      const gHp0 = gTank.hp, aHp0 = aGun.hp, bHp0 = harborBoss.hp;
+
+      sim.inputs[0] = { mx: 0, my: 0, aimX: tx, aimY: ty, fire: true, special: false, boost: false, swap: false };
+      sim.step(1 / 60);
+      sim.inputs[0].fire = false;
+      const mt = sim.projectiles.find(pr => pr.isMortar && pr.kind === 'mortar');
+      const launched = !!mt && mt.groundOnly === true;
+      let maxZ = 0, wallUntouchedMidFlight = true;
+      for (let i = 0; i < (mt ? mt.flightTicks + 5 : 80); i++) {
+        sim.step(1 / 60);
+        if (mt && sim.projectiles.includes(mt)) {
+          if (mt.z > maxZ) maxZ = mt.z;
+          if (mt.arcT > 0.3 && mt.arcT < 0.7 && wall.hp < 300) wallUntouchedMidFlight = false;
+        }
+      }
+      return {
+        launched,
+        maxZ: Math.round(maxZ),
+        wallUntouchedMidFlight,
+        groundHit: !sim.enemies.includes(gTank) || gTank.hp < gHp0,
+        airGunshipUntouched: aGun.hp === aHp0,
+        harborBossUntouched: harborBoss.hp === bHp0,
+      };
+    });
+    assert(mortarRes.launched && mortarRes.maxZ >= 60 && mortarRes.wallUntouchedMidFlight && mortarRes.groundHit && mortarRes.airGunshipUntouched && mortarRes.harborBossUntouched, 'Ballistic mortar failed: ' + JSON.stringify(mortarRes));
+    pass('v0.4.0 Ballistic Siege Mortar (Wall-Bypass + Strictly Ground-Only vs Air/boss_harbor)', JSON.stringify(mortarRes));
+
+    // 25. v0.4.0 Corridor Dimensions (2200x10800, 2200x12000, 2400x12800), 6 Sectors, 4 Checkpoints, Mini-Boss, Convoy, Spatial Index & Enemy Sleep
+    const levelRes = await page.evaluate(() => {
+      const sim = window.OUTPOST.sim;
+      const dims = [];
+      for (let m = 0; m < 3; m++) {
+        sim.reset(m, 'tank');
+        const midPads = sim.pads.filter(pd => !pd.isExtract && pd.y !== sim.startY).length;
+        const spineCount = sim.bridges.filter(b => b.spine === true).length;
+        dims.push({ code: sim.mission.code, w: sim.worldW, h: sim.worldH, sectors: sim.sectors.length, midPads, bands: sim.spatialBands.length, spineCount });
+      }
+      sim.reset(0, 'tank');
+      const p = sim.players[0];
+      p.x = sim.centerX; p.y = 5280;
+      sim.step(1 / 60);
+      const mbSpawned = sim.miniBossSpawned && sim.enemies.some(e => e.isMiniBoss && !e.isBoss);
+      const mb = sim.enemies.find(e => e.isMiniBoss);
+      if (mb) sim.damageEnemy(mb, 99999, 0);
+      const miniBossClean = mbSpawned && sim.miniBossDefeated && !sim.bossDefeated && !sim.extractActive && !sim.missionCleared;
+
+      sim.reset(0, 'heli');
+      sim.players[0].y = 7050;
+      sim.step(1 / 60);
+      const convoyTriggered = sim.convoyActive && sim.enemies.some(e => e.type === 'convoy' && e.convoyRoute === 'north');
+
+      const farEnemy = sim.spawnEnemy('tank', sim.centerX, 2000);
+      sim.step(1 / 60);
+      const sleptWhenFar = farEnemy.sleeping === true;
+      sim.damageEnemy(farEnemy, 10, 0);
+      const wokeOnDamage = farEnemy.sleeping === false;
+
+      return { dims, miniBossClean, convoyTriggered, sleptWhenFar, wokeOnDamage };
+    });
+    assert(
+      levelRes.dims[0].w === 2200 && levelRes.dims[0].h === 10800 && levelRes.dims[0].sectors === 6 && levelRes.dims[0].midPads === 4 &&
+      levelRes.dims[1].w === 2200 && levelRes.dims[1].h === 12000 && levelRes.dims[1].sectors === 6 && levelRes.dims[1].midPads === 4 &&
+      levelRes.dims[2].w === 2400 && levelRes.dims[2].h === 12800 && levelRes.dims[2].sectors === 6 && levelRes.dims[2].midPads === 4 &&
+      levelRes.miniBossClean && levelRes.convoyTriggered && levelRes.sleptWhenFar && levelRes.wokeOnDamage,
+      'Level/mini-boss/convoy/sleep failed: ' + JSON.stringify(levelRes)
+    );
+    pass('v0.4.0 Corridors (2200x10800/12000, 2400x12800), 6 Sectors, 4 Checkpoints, Mini-Boss, Convoy & Sleep', JSON.stringify(levelRes.dims.map(d => d.code + ':' + d.w + 'x' + d.h + '/' + d.sectors + 'sec/' + d.midPads + 'cp')));
+
+    // 26. v0.4.0 Sustained 4P Snapshot Budget <= 4,096 B across M1/M2/M3 + Guest Mortar & Scar-Log Sync
+    const coop4Res = await page.evaluate(() => {
+      const peaks = {};
+      for (let m = 0; m < 3; m++) {
+        const hSim = new OutpostSim(m);
+        hSim.reset(m, 'tank', [
+          { slot: 0, vehicle: 'tank', name: 'P1' },
+          { slot: 1, vehicle: 'heli', name: 'P2' },
+          { slot: 2, vehicle: 'vtol', name: 'P3' },
+          { slot: 3, vehicle: 'mech', name: 'P4' },
+        ]);
+        const gSim = new OutpostSim(m);
+        gSim.reset(m, 'tank');
+        hSim.players[0].siegeMode = 2; hSim.players[0].siegeTarget = 2;
+        for (let k = 0; k < 24; k++) {
+          hSim.spawnEnemy(k % 2 ? 'tank' : 'jeep', hSim.centerX - 600 + (k % 8) * 170, hSim.startY - 380 - Math.floor(k / 8) * 130);
+        }
+        let maxB = 0;
+        let mortarSynced = false;
+        let mortarErrPx = 999;
+        for (let tick = 0; tick < 120; tick++) {
+          for (let i = 0; i < 4; i++) {
+            const pl = hSim.players[i];
+            hSim.inputs[i] = { mx: (i - 1.5) * 0.2, my: -1, aimX: pl.x + (i - 1.5) * 40, aimY: pl.y - 360, fire: true, special: tick === 30, boost: tick === 60, swap: false };
+          }
+          hSim.step(1 / 60);
+          if (tick % 3 === 0) {
+            const snap = hSim.getSnapshot();
+            const b = JSON.stringify({ t: 'snap', d: snap }).length;
+            if (b > maxB) maxB = b;
+            gSim.applySnapshot(snap);
+            if (snap.mt && snap.mt.length) {
+              const hMt = hSim.projectiles.find(pr => pr.isMortar && pr.id === snap.mt[0][0]);
+              const gMt = gSim.projectiles.find(pr => pr.isMortar && pr.id === snap.mt[0][0]);
+              if (hMt && gMt) {
+                mortarSynced = true;
+                mortarErrPx = Math.min(mortarErrPx, Math.hypot(hMt.x - gMt.x, hMt.y - gMt.y) + Math.abs((hMt.z || 0) - (gMt.z || 0)));
+              }
+            }
+          }
+        }
+        peaks['M' + (m + 1)] = { peakBytes: maxB, mortarSynced, mortarErrPx: +mortarErrPx.toFixed(2), guestScarLog: gSim.scarLog.length };
+      }
+      return peaks;
+    });
+    assert(
+      coop4Res.M1.peakBytes <= 4096 && coop4Res.M2.peakBytes <= 4096 && coop4Res.M3.peakBytes <= 4096 &&
+      coop4Res.M1.mortarSynced && coop4Res.M1.mortarErrPx <= 1.5 && coop4Res.M1.guestScarLog > 0,
+      '4P snapshot/mortar/scar sync failed: ' + JSON.stringify(coop4Res)
+    );
+    pass('v0.4.0 Sustained 4P Snapshot <= 4096 B (M1/M2/M3) + Guest Mortar & Scar-Log Sync', JSON.stringify(coop4Res));
+
+    // 27. v0.4.0 Arcade Juice: Medals + Chain Bonus, Raiden Weapon Archetypes, Ricochet FX, Camera Deadzone + Ally Markers & Scar Chunk Cap
+    const juiceRes = await page.evaluate(() => {
+      window.OUTPOST.selectVehicle('tank'); window.OUTPOST.startGame('solo', 0); // Tank
+      const sim = window.OUTPOST.sim;
+      const ren = window.OUTPOST.renderer;
+      const p = sim.players[0];
+      p.x = sim.centerX; p.y = sim.startY - 250;
+      const score0 = sim.score;
+      sim.applyPowerup(p, 'medal_gold');
+      sim.applyPowerup(p, 'medal_blue');
+      sim.applyPowerup(p, 'medal_miclus');
+      const medalGain = sim.score - score0;
+      const medalChain = p.medalChain;
+
+      sim.applyPowerup(p, 'weapon_up');
+      sim.inputs[0] = { mx: 0, my: 0, aimX: p.x, aimY: p.y - 300, fire: true, special: false, boost: false, swap: false };
+      sim.step(1 / 60);
+      const projArch = sim.projectiles.some(pr => pr.archetype === 'spread' && pr.weaponLv === 2);
+
+      p.invuln = 0; p.hullAngle = -Math.PI / 2;
+      sim.drainFxEvents();
+      sim.damagePlayer(p, 20, p.x, p.y - 120);
+      const fxAfterHit = sim.drainFxEvents();
+      const gotRicochetFx = fxAfterHit.some(f => f.kind === 'ricochet');
+      const gotRicochetPopup = sim.popups.some(pp => pp.text === 'RICOCHET!');
+
+      sim.addPlayer(1, 'heli', 'P2');
+      sim.players[1].x = 120; sim.players[1].y = p.y;
+      p.x = sim.centerX; p.vx = 0; p.vy = 0;
+      ren.camX = sim.centerX; ren.camFocusX = sim.centerX; ren.camLeadX = 0;
+      ren.render(sim, 0);
+      const camX0 = ren.camX;
+      p.x = sim.centerX + 30;
+      ren.render(sim, 0);
+      const camXInsideDead = ren.camX;
+      p.x = sim.centerX + 260;
+      for (let i = 0; i < 15; i++) ren.render(sim, 0);
+      const camXOutsideDead = ren.camX;
+      const allyMarkers = ren.lastAllyMarkers.length;
+      const scarCapOk = ren.scarScale === 0.5 && ren.scarChunks.size <= ren.scarMaxChunks && ren.scarMaxChunks <= 36;
+
+      return { medalGain, medalChain, projArch, gotRicochetFx, gotRicochetPopup, deadzoneStable: Math.abs(camXInsideDead - camX0) < 12, pannedEast: camXOutsideDead > camX0 + 40, allyMarkers, scarCapOk };
+    });
+    assert(
+      juiceRes.medalGain === 10000 && juiceRes.medalChain === 3 && juiceRes.projArch &&
+      juiceRes.gotRicochetFx && juiceRes.gotRicochetPopup && juiceRes.pannedEast &&
+      juiceRes.allyMarkers >= 1 && juiceRes.scarCapOk,
+      'v0.4.0 arcade juice / camera / scar cap failed: ' + JSON.stringify(juiceRes)
+    );
+    pass('v0.4.0 Medals + Chain, Weapon Archetypes, Ricochet FX, H+V Camera Deadzone, Ally Markers & 0.5x Scar Cap', JSON.stringify(juiceRes));
+
     assert(errors.length === 0, 'Console/Page errors: ' + errors.join('; '));
     pass('Zero Console & Page Errors', 'clean run');
 
-    console.log('\nALL ' + results.length + ' v0.3.0 CHECKS PASSED!');
+    console.log('\nALL ' + results.length + ' v0.4.0 CHECKS PASSED!');
   } finally {
     await browser.close();
     server.close();

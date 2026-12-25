@@ -6,8 +6,12 @@ class OutpostRenderer {
     this.ctx = canvas.getContext('2d');
     this.mmCanvas = minimapCanvas;
     this.mmCtx = minimapCanvas ? minimapCanvas.getContext('2d') : null;
-    this.camX = 800;
-    this.camY = 5150;
+    this.camX = WORLD_W * 0.5;
+    this.camY = WORLD_H - 450;
+    this.camFocusX = this.camX;
+    this.camLeadX = 0;
+    this._camInitMissionKey = '';
+    this.lastAllyMarkers = [];
     this.viewW = 1280;
     this.viewH = 800;
     this.dpr = 1;
@@ -17,10 +21,12 @@ class OutpostRenderer {
     this.vignetteCache = null;
     this.vignetteKey = '';
 
-    // Persistent chunked scar layer (512x512 chunks, LRU capped)
+    // Persistent chunked scar layer (512x512 world chunks at 0.5x = 256x256 px = 0.25 MiB each, cap 20 = 5 MiB peak)
     this.scarChunkSize = 512;
+    this.scarScale = 0.5;
     this.scarChunks = new Map();
-    this.scarMaxChunks = 24;
+    this.scarMaxChunks = 20;
+    this._scarVisibleKeys = new Set();
     this._scarMissionKey = '';
     this._lastTick = -1;
 
@@ -322,14 +328,22 @@ class OutpostRenderer {
     if (this.scarChunks.size >= this.scarMaxChunks) {
       let oldestKey = null, oldestTick = Infinity;
       for (const [k, v] of this.scarChunks.entries()) {
+        if (this._scarVisibleKeys.has(k)) continue;
         if (v.used < oldestTick) { oldestTick = v.used; oldestKey = k; }
+      }
+      if (!oldestKey) {
+        for (const [k, v] of this.scarChunks.entries()) {
+          if (v.used < oldestTick) { oldestTick = v.used; oldestKey = k; }
+        }
       }
       if (oldestKey) this.scarChunks.delete(oldestKey);
     }
     const sz = this.scarChunkSize;
+    const sc = this.scarScale || 0.5;
     const c = document.createElement('canvas');
-    c.width = sz; c.height = sz;
+    c.width = Math.round(sz * sc); c.height = Math.round(sz * sc);
     const g = c.getContext('2d');
+    if (g && sc !== 1) g.setTransform(sc, 0, 0, sc, 0, 0);
     entry = { canvas: c, ctx: g, cx, cy, used: sim.tick, lastSeq: 0 };
     this.scarChunks.set(key, entry);
 
@@ -504,10 +518,20 @@ class OutpostRenderer {
     const cx1 = Math.min(Math.floor(WORLD_W / sz), Math.floor((ox + W + 32) / sz));
     const cy0 = Math.max(0, Math.floor((oy - 32) / sz));
     const cy1 = Math.min(Math.floor(WORLD_H / sz), Math.floor((oy + H + 32) / sz));
+    this._scarVisibleKeys.clear();
+    // Sliding window: release chunk rows more than 2 rows outside the current viewport
+    for (const [k, v] of this.scarChunks.entries()) {
+      if (v.cy < cy0 - 2 || v.cy > cy1 + 2) this.scarChunks.delete(k);
+    }
+    const visCols = Math.max(1, cx1 - cx0 + 1);
+    const visRows = Math.max(1, cy1 - cy0 + 1);
+    // Keep cap bounded (~5 MiB at 0.5x = 20 chunks; allow up to visCols*visRows if zoom 0.3 needs more, capped at 36 = 9 MiB)
+    this.scarMaxChunks = Math.min(36, Math.max(20, visCols * visRows + 2));
     for (let cy = cy0; cy <= cy1; cy++) {
       for (let cx = cx0; cx <= cx1; cx++) {
+        this._scarVisibleKeys.add(cx + ',' + cy);
         const entry = this._getOrCreateScarChunk(cx, cy, sim);
-        ctx.drawImage(entry.canvas, cx * sz, cy * sz);
+        ctx.drawImage(entry.canvas, cx * sz, cy * sz, sz, sz);
       }
     }
   }
@@ -525,6 +549,16 @@ class OutpostRenderer {
     const focus = sim.players.find(p => p.slot === focusSlot) || sim.players[0];
     const boss = sim.enemies.find(e => e.isBoss);
 
+    // Snap camera cleanly on mission reset
+    const camMKey = sim.missionIdx + ':' + (sim.resetId || 0);
+    if (camMKey !== this._camInitMissionKey && focus) {
+      this._camInitMissionKey = camMKey;
+      this.camX = focus.x;
+      this.camY = focus.y;
+      this.camFocusX = focus.x;
+      this.camLeadX = 0;
+    }
+
     // Smart camera zoom: keep >= ~780 world px vertical visibility on short landscape screens (e.g. Pixel 915x412)
     let targetZoom = H < 740 ? clamp(H / 780, 0.50, 1.0) : 1.0;
     const shortBoss = !!(boss && focus && H <= 560);
@@ -532,6 +566,10 @@ class OutpostRenderer {
       const spanY = Math.abs(focus.y - boss.y) + 260;
       if (spanY > H / targetZoom) {
         targetZoom = clamp(H / spanY, 0.45, targetZoom);
+      }
+      const spanX = Math.abs(focus.x - boss.x) + boss.radius * 2 + 160;
+      if (spanX > W / targetZoom) {
+        targetZoom = clamp(W / spanX, 0.45, targetZoom);
       }
     }
     if (shortBoss && this._shortBossZoomTarget) targetZoom = Math.min(targetZoom, this._shortBossZoomTarget);
@@ -544,31 +582,63 @@ class OutpostRenderer {
     if (focus) {
       const halfW = effW * 0.5;
       const halfH = effH * 0.5;
-      let tx = effW >= WORLD_W ? WORLD_W * 0.5 : clamp(focus.x, halfW, WORLD_W - halfW);
-      let ty = clamp(focus.y - Math.min(90, effH * 0.1), halfH, WORLD_H - halfH);
+      const deadX = typeof CAM_DEADZONE_X !== 'undefined' ? CAM_DEADZONE_X : 56;
+
+      // Horizontal deadzone (+-56 px): small strafes inside deadzone do not rock camera X
+      const dxFocus = focus.x - this.camFocusX;
+      if (Math.abs(dxFocus) > deadX) {
+        this.camFocusX += dxFocus - Math.sign(dxFocus) * deadX;
+      }
+
+      // Smooth velocity look-ahead on X and Y
+      const wantLeadX = clamp((focus.vx || 0) * 0.30, -110, 110);
+      this.camLeadX += (wantLeadX - this.camLeadX) * 0.08;
+      const velLeadY = clamp(-(focus.vy || 0) * 0.25, -40, 110);
+
+      // Bounded co-op teammate pull (keeps local player safely centered while pulling nearby mates into view)
+      let gx = this.camFocusX + this.camLeadX;
+      let gy = focus.y - Math.min(90, effH * 0.1) + velLeadY * 0.35;
+      const aliveMates = sim.players.filter(p => p.alive && p.slot !== focus.slot);
+      if (aliveMates.length) {
+        const cx = aliveMates.reduce((a, p) => a + p.x, focus.x) / (aliveMates.length + 1);
+        const cy = aliveMates.reduce((a, p) => a + p.y, focus.y) / (aliveMates.length + 1);
+        const leashX = effW * 0.16;
+        const leashY = effH * 0.12;
+        gx += clamp(cx - focus.x, -leashX, leashX) * 0.5;
+        gy += clamp(cy - focus.y, -leashY, leashY) * 0.5;
+      }
+
+      let tx = effW >= WORLD_W ? WORLD_W * 0.5 : clamp(gx, halfW, WORLD_W - halfW);
+      let ty = clamp(gy, halfH, WORLD_H - halfH);
       if (boss) {
+        const midX = (focus.x * 0.65 + boss.x * 0.35);
+        tx = effW >= WORLD_W ? WORLD_W * 0.5 : clamp(midX, halfW, WORLD_W - halfW);
         const midY = (focus.y * 0.55 + boss.y * 0.45);
         ty = clamp(midY, halfH, WORLD_H - halfH);
         const minBossY = boss.y - 90;
         if (ty - halfH > minBossY) ty = clamp(minBossY + halfH, halfH, WORLD_H - halfH);
         if (shortBoss) {
-          // Short screens (Pixel landscape 915x412): keep the whole boss below the top HUD band
-          // (left/center panels + boss HP bar, measured live so it follows UI size), and keep the
-          // player above the bottom touch row. Near the top map edge the camera may scroll slightly
-          // past the edge (dark margin) so the boss can sit lower on screen.
           const f = this._shortBossFrame(boss, focus, H, z);
           ty = f.ty;
           this._shortBossZoomTarget = f.zoom;
         }
       }
-      this.camX += (tx - this.camX) * 0.22;
-      this.camY += (ty - this.camY) * 0.22;
+      const stepDt = dt || FIXED_DT;
+      const ax = 1 - Math.exp(-6 * stepDt);
+      const ay = 1 - Math.exp(-9 * stepDt);
+      this.camX += (tx - this.camX) * ax;
+      this.camY += (ty - this.camY) * ay;
+      // Hard clamp after smoothing (preserve short-screen boss top margin)
+      this.camX = effW >= WORLD_W ? WORLD_W * 0.5 : clamp(this.camX, halfW, WORLD_W - halfW);
+      if (!shortBoss) this.camY = clamp(this.camY, halfH, WORLD_H - halfH);
     }
 
     const shakeX = sim.shake > 0.2 ? (Math.random() - 0.5) * sim.shake * 1.4 : 0;
     const shakeY = sim.shake > 0.2 ? (Math.random() - 0.5) * sim.shake * 1.4 : 0;
-    const ox = Math.round(this.camX - effW * 0.5 + shakeX);
-    const oy = Math.round(this.camY - effH * 0.5 + shakeY);
+    let ox = Math.round(this.camX - effW * 0.5 + shakeX);
+    let oy = Math.round(this.camY - effH * 0.5 + shakeY);
+    if (effW < WORLD_W) ox = clamp(ox, 0, Math.max(0, Math.round(WORLD_W - effW)));
+    if (!shortBoss) oy = clamp(oy, 0, Math.max(0, Math.round(WORLD_H - effH)));
 
     ctx.save();
     ctx.fillStyle = '#0d1117';
@@ -628,8 +698,8 @@ class OutpostRenderer {
     const vig = this._getVignette(W, H, sim.mission.ambientDark || 0.22);
     ctx.drawImage(vig, 0, 0, W, H);
 
-    // Objective edge arrows
-    this._drawObjectiveArrows(ctx, sim, ox, oy, effW, effH);
+    // Objective & off-screen co-op ally edge arrows
+    this._drawObjectiveArrows(ctx, sim, ox, oy, effW, effH, focusSlot);
 
     // Vertical corridor minimap
     if (this.mmCtx) this._drawMinimap(sim, focusSlot);
@@ -1716,7 +1786,7 @@ class OutpostRenderer {
 
     // Tank & Mech front directional armor arc (+/- 55 deg)
     if ((p.vehicle === 'tank' || p.vehicle === 'mech') && p.shield > 0) {
-      const arcAng = p.vehicle === 'tank' ? p.bodyAngle : p.aimAngle;
+      const arcAng = p.vehicle === 'tank' ? p.hullAngle : p.aimAngle;
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.50)';
       ctx.lineWidth = 3;
       ctx.beginPath(); ctx.arc(0, 0, v.radius + 16, arcAng - 0.92, arcAng + 0.92); ctx.stroke();
@@ -1739,7 +1809,7 @@ class OutpostRenderer {
     ctx.scale(sScale, sScale);
     ctx.globalAlpha = sAlpha;
     this._drawVehicleSprite(ctx, p.vehicle, {
-      bodyAngle: p.bodyAngle,
+      bodyAngle: p.hullAngle,
       turretAngle: p.aimAngle,
       rotorAngle: p.rotorAngle,
       walkPhase: anim.walkPhase,
@@ -1771,7 +1841,7 @@ class OutpostRenderer {
     }
 
     this._drawVehicleSprite(ctx, p.vehicle, {
-      bodyAngle: p.bodyAngle,
+      bodyAngle: p.hullAngle,
       turretAngle: p.aimAngle,
       rotorAngle: p.rotorAngle,
       time,
@@ -2248,6 +2318,47 @@ class OutpostRenderer {
   // ===== HIGH-CONTRAST PROJECTILES (Round Red-Haloed Enemy Orbs vs Crisp Player Streaks) =====
   _drawProjectiles(ctx, sim) {
     for (const pr of sim.projectiles) {
+      // Minimal Phase 1 placeholder for arcing Siege mortar (Cid upgrades to pixel-art in Phase 2)
+      if (pr.isMortar || pr.kind === 'mortar') {
+        const u = clamp(pr.arcT != null ? pr.arcT : (pr.u || 0), 0, 1);
+        const z = pr.z || (4 * (pr.peakH || 95) * u * (1 - u));
+        const peak = Math.max(1, pr.peakH || 95);
+        const tx = pr.targetX != null ? pr.targetX : pr.tx;
+        const ty = pr.targetY != null ? pr.targetY : pr.ty;
+        const sr = pr.splashR || pr.splash || 120;
+        const pCol = PLAYER_COLORS[(pr.ownerSlot || 0) % PLAYER_COLORS.length] || '#fb923c';
+        // 1. Target landing reticle on ground plane
+        ctx.save();
+        ctx.translate(tx, ty);
+        ctx.strokeStyle = pCol;
+        ctx.globalAlpha = 0.45 + 0.35 * u;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath(); ctx.arc(0, 0, sr, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = u > 0.75 ? '#fef08a' : '#fb923c';
+        ctx.beginPath(); ctx.arc(0, 0, Math.max(8, sr * (1 - u)), 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+        // 2. Ground shadow at true (x, y)
+        ctx.save();
+        ctx.translate(pr.x, pr.y);
+        const shScale = Math.max(0.45, 1 - 0.35 * (z / peak));
+        ctx.fillStyle = 'rgba(0, 0, 0, ' + (0.42 - 0.2 * (z / peak)).toFixed(2) + ')';
+        ctx.beginPath(); ctx.ellipse(0, 0, 11 * shScale, 7 * shScale, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+        // 3. Elevated mortar shell at (x, y - z)
+        ctx.save();
+        ctx.translate(pr.x, pr.y - z);
+        const sScale = 1 + 0.55 * (z / peak);
+        ctx.scale(sScale, sScale);
+        ctx.fillStyle = '#fb923c';
+        ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath(); ctx.arc(0, 0, 3, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+        continue;
+      }
+
       const ang = Math.atan2(pr.vy, pr.vx);
       ctx.save();
       ctx.translate(pr.x, pr.y);
@@ -2490,11 +2601,21 @@ class OutpostRenderer {
     }
   }
 
-  _drawObjectiveArrows(ctx, sim, ox, oy, W, H) {
-    const targets = sim.getObjectiveTargets();
+  _drawObjectiveArrows(ctx, sim, ox, oy, W, H, focusSlot = 0) {
+    const targets = sim.getObjectiveTargets().slice();
+    const allyMarkers = [];
+    for (const pl of sim.players) {
+      if (!pl.alive || pl.slot === focusSlot) continue;
+      if (pl.x < ox || pl.x > ox + W || pl.y < oy || pl.y > oy + H) {
+        const m = { x: pl.x, y: pl.y, label: pl.name || ('P' + (pl.slot + 1)), color: pl.color || PLAYER_COLORS[pl.slot % 4], isAlly: true, slot: pl.slot };
+        allyMarkers.push(m);
+        targets.push(m);
+      }
+    }
+    this.lastAllyMarkers = allyMarkers;
     if (!targets.length) return;
-    const cx = W * 0.5, cy = H * 0.5, pad = 46;
-    const off = targets.filter(t => t.x < ox || t.x > ox + W || t.y < oy || t.y > oy + H).slice(0, 2);
+    const cx = this.viewW * 0.5, cy = this.viewH * 0.5, pad = 46;
+    const off = targets.filter(t => t.x < ox || t.x > ox + W || t.y < oy || t.y > oy + H).slice(0, 5);
     for (const t of off) {
       const ang = Math.atan2(t.y - (oy + cy), t.x - (ox + cx));
       const rx = cx - pad, ry = cy - pad;

@@ -363,7 +363,7 @@ class CoopNetManager {
       snapBytes: snapJson.length,
       missionSynced: guestSim.missionIdx === 1,
       syncedPlayers: guestSim.players.length,
-      p2Moved: !!p2Guest && Math.round(p2Host.y) === Math.round(p2Guest.y) && p2Guest.y < 5280,
+      p2Moved: !!p2Guest && Math.round(p2Host.y) === Math.round(p2Guest.y) && p2Guest.y < (hostSim.startY - 20),
       hostTick: hostSim.tick,
       guestTick: guestSim.tick,
     };

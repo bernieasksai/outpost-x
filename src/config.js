@@ -1,13 +1,19 @@
 'use strict';
 
-const GAME_VERSION = '0.3.0';
+const GAME_VERSION = '0.4.0';
 const BUILD_ID = '__BUILD_ID__';
-const NET_PROTOCOL_VER = 3;
+const NET_PROTOCOL_VER = 4;
 
-// Wide vertical corridor battlefield (push south -> north at your own pace)
-const WORLD_W = 1600;
-const WORLD_H = 5600;
+// Active mission battlefield dimensions (updated dynamically per mission in OutpostSim)
+let WORLD_W = 2200;
+let WORLD_H = 10800;
 const FIXED_DT = 1 / 60;
+
+// v0.4.0 Spatial & Camera Constants
+const SPATIAL_BAND_H = 512;
+const ENEMY_SLEEP_DIST = 1150;
+const CAM_DEADZONE_X = 56;
+const CAM_DEADZONE_Y = 20;
 
 const PLAYER_COLORS = ['#38bdf8', '#4ade80', '#fbbf24', '#f472b6'];
 const PLAYER_NAMES = ['P1', 'P2', 'P3', 'P4'];
@@ -21,11 +27,19 @@ const MISSIONS = [
     subtitle: 'Night-Ops Coastal Beachhead & Harbor',
     theme: 'coastal',
     seed: 1011,
+    worldW: 2200,
+    worldH: 10800,
+    startY: 10500,
+    extractY: 260,
+    bossTriggerY: 1380,
+    bossY: 560,
+    miniBossType: 'miniboss_gunboat',
+    miniBossName: 'AMPHIBIOUS GUNBOAT',
     bossType: 'boss_harbor',
     bossName: 'HARBOR COMMAND GUNSHIP',
     accent: '#38bdf8',
     ambientDark: 0.22,
-    brief: 'Storm the dark surf beachhead, cross the fortified river bridges, smash through Drive-Thru boat hangars, and destroy the Harbor Command Gunship.',
+    brief: 'Storm the dark surf beachhead, cross fortified delta bridges, ambush the East Flank convoy, sink the Amphibious Gunboat, and destroy the Harbor Command Gunship.',
   },
   {
     id: 1,
@@ -35,11 +49,19 @@ const MISSIONS = [
     subtitle: 'Industrial Fuel Canyon & Chokepoints',
     theme: 'refinery',
     seed: 2022,
+    worldW: 2200,
+    worldH: 12000,
+    startY: 11700,
+    extractY: 260,
+    bossTriggerY: 1580,
+    bossY: 560,
+    miniBossType: 'miniboss_crawler',
+    miniBossName: 'HEAVY SIEGE CRAWLER',
     bossType: 'boss_goliath',
     bossName: 'SIEGE GOLIATH HEAVY TANK',
     accent: '#fb923c',
     ambientDark: 0.18,
-    brief: 'Breach multi-layer concrete wall chokepoints or flank via Drive-Thru motor pools, detonate chain-reaction fuel silos, and crush the Siege Goliath.',
+    brief: 'Breach concrete chokepoints, ignite chain-reaction fuel silos, intercept the Armored Convoy Highway, wreck the Heavy Siege Crawler, and crush the Siege Goliath.',
   },
   {
     id: 2,
@@ -49,13 +71,28 @@ const MISSIONS = [
     subtitle: 'Blackout Fortress & Searchlight Killboxes',
     theme: 'citadel',
     seed: 3033,
+    worldW: 2400,
+    worldH: 12800,
+    startY: 12500,
+    extractY: 260,
+    bossTriggerY: 1680,
+    bossY: 560,
+    miniBossType: 'miniboss_twinmech',
+    miniBossName: 'TWIN HEAVY MECHS',
     bossType: 'boss_dreadnought',
     bossName: 'OUTPOST X DREADNOUGHT',
     accent: '#f43f5e',
     ambientDark: 0.30,
-    brief: 'Infiltrate the blackout fortress under sweeping searchlights, tear through neon weapons hangars, and annihilate the Outpost X Dreadnought.',
+    brief: 'Infiltrate the blackout fortress under sweeping searchlights, ambush the West Flank column, defeat the Twin Heavy Mechs, and annihilate the Outpost X Dreadnought.',
   },
 ];
+
+// v0.4.0 Raiden-style color-coded weapon archetypes
+const WEAPON_ARCHETYPES = {
+  spread: { id: 'spread', name: 'VULCAN SPREAD', color: '#fde047', accent: '#fb923c', tracerLen: 18 },
+  pierce: { id: 'pierce', name: 'LASER PIERCE',  color: '#67e8f9', accent: '#38bdf8', tracerLen: 28 },
+  chain:  { id: 'chain',  name: 'PLASMA CHAIN',  color: '#c084fc', accent: '#f472b6', tracerLen: 22 },
+};
 
 const VEHICLES = {
   heli: {
@@ -63,6 +100,7 @@ const VEHICLES = {
     name: 'TIGER HELI',
     role: 'Attack Chopper',
     badge: 'AIR',
+    archetype: 'spread',
     color: '#38bdf8',
     accent: '#facc15',
     isAir: true,
@@ -88,6 +126,7 @@ const VEHICLES = {
     name: 'VALKYRIE VTOL',
     role: 'Strike Jet',
     badge: 'AIR',
+    archetype: 'pierce',
     color: '#a78bfa',
     accent: '#38bdf8',
     isAir: true,
@@ -113,6 +152,7 @@ const VEHICLES = {
     name: 'BLITZ TANK',
     role: 'Heavy Armor',
     badge: 'GROUND',
+    archetype: 'spread',
     color: '#4ade80',
     accent: '#fb923c',
     isAir: false,
@@ -130,7 +170,7 @@ const VEHICLES = {
     boostName: 'RAM BOOST',
     boostCd: 3.3,
     boostDur: 0.55,
-    desc: '360° turret, flattens trees & barricades, smashes straight through Drive-Thru hangars & walls with Ram Boost!',
+    desc: 'Independent hull & 360° turret, arcing Siege Mortar over walls, flattens trees & smashes Drive-Thru hangars!',
     powerups: ['mortar', 'twin_barrel', 'dozer', 'reactive'],
   },
   mech: {
@@ -138,6 +178,7 @@ const VEHICLES = {
     name: 'TITAN MECH',
     role: 'Assault Walker',
     badge: 'WALKER',
+    archetype: 'chain',
     color: '#fbbf24',
     accent: '#ef4444',
     isAir: false,
@@ -169,8 +210,13 @@ const POWERUPS = {
   special_charge: { id: 'special_charge', label: '+BOMB/SPEC',    short: 'SPC',  color: '#f97316', icon: '★',  scope: 'all',  desc: '+1 Special Charge' },
   rapid:          { id: 'rapid',          label: 'RAPID FIRE',    short: 'RPD',  color: '#facc15', icon: '»',  scope: 'all',  desc: '18s Hyper Fire Rate' },
   turbo:          { id: 'turbo',          label: 'TURBO SPEED',   short: 'TRB',  color: '#06b6d4', icon: '⚡', scope: 'all',  desc: '18s Speed & Boost' },
-  magnet:         { id: 'magnet',         label: 'SALVAGE MAG',   short: 'MAG',  color: '#e879f9', icon: 'U',  scope: 'all',  desc: 'Pulls crates & loot' },
+  magnet:         { id: 'magnet',         label: 'LOOT MAGNET',   short: 'MAG',  color: '#e879f9', icon: 'U',  scope: 'all',  desc: 'Pulls crates & medals' },
   weapon_up:      { id: 'weapon_up',      label: 'WEAPON LV+',    short: 'WPN',  color: '#fde047', icon: '▲',  scope: 'all',  desc: 'Upgrade Weapon Tier (Lv1-3)' },
+
+  // Raiden-style hidden off-road medals (score + chain bonus, no salvage currency)
+  medal_gold:     { id: 'medal_gold',     label: 'GOLD MEDAL',    short: 'GLD',  color: '#facc15', icon: '★',  scope: 'all',  isMedal: true, medalValue: 500,  desc: '+500 Score & Medal Chain' },
+  medal_blue:     { id: 'medal_blue',     label: 'BLUE MEDAL',    short: 'BLU',  color: '#38bdf8', icon: '◆',  scope: 'all',  isMedal: true, medalValue: 1000, desc: '+1000 Score & Medal Chain' },
+  medal_miclus:   { id: 'medal_miclus',   label: 'MICLUS MEDAL',  short: 'MCL',  color: '#e879f9', icon: '✦',  scope: 'all',  isMedal: true, medalValue: 2500, desc: 'Rare +2500 Score & Chain!' },
 
   // Heli
   wingman:        { id: 'wingman',        label: '+WINGMAN HELI', short: 'WNG',  color: '#38bdf8', icon: 'W',  scope: 'heli', desc: 'Flanking Mini-Heli Drone' },
@@ -198,22 +244,27 @@ const POWERUPS = {
 };
 
 const UNIVERSAL_POWERUPS = ['repair', 'shield', 'special_charge', 'rapid', 'turbo', 'magnet', 'weapon_up'];
+const MEDAL_CHAIN_WINDOW = 5.0; // seconds to chain medals for bonus multiplier
+const MEDAL_CHAIN_MAX = 10;
 
 const ENEMY_TYPES = {
-  jeep:            { id: 'jeep',            name: 'Gunner Jeep',     isAir: false, isBoss: false, radius: 18, hp: 55,   speed: 155, fireRate: 1.15, dmg: 9,  projSpeed: 420, range: 440, score: 120,  color: '#ef4444' },
-  tank:            { id: 'tank',            name: 'Patrol Tank',     isAir: false, isBoss: false, radius: 24, hp: 145,  speed: 92,  fireRate: 1.85, dmg: 22, projSpeed: 445, range: 510, score: 260,  color: '#dc2626' },
-  aa:              { id: 'aa',              name: 'AA Flak Turret',  isAir: false, isBoss: false, radius: 20, hp: 115,  speed: 0,   fireRate: 0.72, dmg: 11, projSpeed: 520, range: 570, score: 220,  color: '#f97316' },
-  bunker:          { id: 'bunker',          name: 'Rocket Bunker',   isAir: false, isBoss: false, radius: 24, hp: 185,  speed: 0,   fireRate: 2.2,  dmg: 26, projSpeed: 365, range: 600, score: 300,  color: '#b91c1c' },
-  gunship:         { id: 'gunship',         name: 'Enemy Gunship',   isAir: true,  isBoss: false, radius: 22, hp: 120,  speed: 165, fireRate: 0.95, dmg: 12, projSpeed: 490, range: 510, score: 280,  color: '#f43f5e' },
-  walker:          { id: 'walker',          name: 'Siege Walker',    isAir: false, isBoss: false, radius: 26, hp: 235,  speed: 88,  fireRate: 1.25, dmg: 18, projSpeed: 475, range: 530, score: 420,  color: '#ea580c' },
-  convoy:          { id: 'convoy',          name: 'Supply Convoy',   isAir: false, isBoss: false, radius: 24, hp: 140,  speed: 125, fireRate: 999,  dmg: 0,  projSpeed: 0,   range: 0,   score: 500,  color: '#facc15' },
-  boss_harbor:     { id: 'boss_harbor',     name: 'HARBOR COMMAND GUNSHIP', isAir: true,  isBoss: true, radius: 52, hp: 1350, speed: 105, fireRate: 0.95, dmg: 19, projSpeed: 480, range: 680, score: 2800, color: '#e11d48' },
-  boss_goliath:    { id: 'boss_goliath',    name: 'SIEGE GOLIATH TANK',     isAir: false, isBoss: true, radius: 60, hp: 1850, speed: 68,  fireRate: 0.90, dmg: 24, projSpeed: 460, range: 690, score: 3500, color: '#c2410c' },
-  boss_dreadnought:{ id: 'boss_dreadnought',name: 'OUTPOST X DREADNOUGHT',  isAir: false, isBoss: true, radius: 68, hp: 2400, speed: 58,  fireRate: 0.80, dmg: 25, projSpeed: 470, range: 720, score: 5000, color: '#991b1b' },
+  jeep:              { id: 'jeep',              name: 'Gunner Jeep',            isAir: false, isBoss: false, isMiniBoss: false, radius: 18, hp: 55,   speed: 155, fireRate: 1.15, dmg: 9,  projSpeed: 420, range: 440, score: 120,  color: '#ef4444' },
+  tank:              { id: 'tank',              name: 'Patrol Tank',            isAir: false, isBoss: false, isMiniBoss: false, radius: 24, hp: 145,  speed: 92,  fireRate: 1.85, dmg: 22, projSpeed: 445, range: 510, score: 260,  color: '#dc2626' },
+  aa:                { id: 'aa',                name: 'AA Flak Turret',         isAir: false, isBoss: false, isMiniBoss: false, radius: 20, hp: 115,  speed: 0,   fireRate: 0.72, dmg: 11, projSpeed: 520, range: 570, score: 220,  color: '#f97316' },
+  bunker:            { id: 'bunker',            name: 'Rocket Bunker',          isAir: false, isBoss: false, isMiniBoss: false, radius: 24, hp: 185,  speed: 0,   fireRate: 2.2,  dmg: 26, projSpeed: 365, range: 600, score: 300,  color: '#b91c1c' },
+  gunship:           { id: 'gunship',           name: 'Enemy Gunship',          isAir: true,  isBoss: false, isMiniBoss: false, radius: 22, hp: 120,  speed: 165, fireRate: 0.95, dmg: 12, projSpeed: 490, range: 510, score: 280,  color: '#f43f5e' },
+  walker:            { id: 'walker',            name: 'Siege Walker',           isAir: false, isBoss: false, isMiniBoss: false, radius: 26, hp: 235,  speed: 88,  fireRate: 1.25, dmg: 18, projSpeed: 475, range: 530, score: 420,  color: '#ea580c' },
+  convoy:            { id: 'convoy',            name: 'Supply Convoy',          isAir: false, isBoss: false, isMiniBoss: false, radius: 24, hp: 140,  speed: 135, fireRate: 999,  dmg: 0,  projSpeed: 0,   range: 0,   score: 500,  color: '#facc15' },
+  miniboss_gunboat:  { id: 'miniboss_gunboat',  name: 'AMPHIBIOUS GUNBOAT',     isAir: false, isBoss: false, isMiniBoss: true,  radius: 42, hp: 720,  speed: 95,  fireRate: 1.05, dmg: 16, projSpeed: 460, range: 620, score: 1500, color: '#0284c7' },
+  miniboss_crawler:  { id: 'miniboss_crawler',  name: 'HEAVY SIEGE CRAWLER',    isAir: false, isBoss: false, isMiniBoss: true,  radius: 46, hp: 920,  speed: 62,  fireRate: 1.15, dmg: 20, projSpeed: 450, range: 640, score: 1800, color: '#ea580c' },
+  miniboss_twinmech: { id: 'miniboss_twinmech', name: 'TWIN HEAVY MECH',        isAir: false, isBoss: false, isMiniBoss: true,  radius: 38, hp: 640,  speed: 105, fireRate: 0.95, dmg: 18, projSpeed: 480, range: 620, score: 1300, color: '#dc2626' },
+  boss_harbor:       { id: 'boss_harbor',       name: 'HARBOR COMMAND GUNSHIP', isAir: true,  isBoss: true,  isMiniBoss: false, radius: 52, hp: 1350, speed: 105, fireRate: 0.95, dmg: 19, projSpeed: 480, range: 680, score: 2800, color: '#e11d48' },
+  boss_goliath:      { id: 'boss_goliath',      name: 'SIEGE GOLIATH TANK',     isAir: false, isBoss: true,  isMiniBoss: false, radius: 60, hp: 1850, speed: 68,  fireRate: 0.90, dmg: 24, projSpeed: 460, range: 690, score: 3500, color: '#c2410c' },
+  boss_dreadnought:  { id: 'boss_dreadnought',  name: 'OUTPOST X DREADNOUGHT',  isAir: false, isBoss: true,  isMiniBoss: false, radius: 68, hp: 2400, speed: 58,  fireRate: 0.80, dmg: 25, projSpeed: 470, range: 720, score: 5000, color: '#991b1b' },
 };
+const ENEMY_TYPE_LIST = Object.keys(ENEMY_TYPES);
 
-
-// v0.3.0 Data-Driven Class Ability & Resource Table
+// v0.4.0 Data-Driven Class Ability & Resource Table
 const CLASS_ABILITIES = {
   heli: {
     resource: { kind: 'none', label: '', max: 0 },
@@ -232,7 +283,14 @@ const CLASS_ABILITIES = {
     directionalArmor: false,
   },
   tank: {
-    resource: { kind: 'mode', label: 'SIEGE', deployDur: 0.70, siegeDmgMult: 1.60, siegeRateMult: 1.35, siegeSplash: 110, siegeProjSpeed: 960, siegeLife: 1.32, mineInterval: 4.0, mineMax: 3, mineArmTime: 0.8, mineDetectR: 140, mineSplash: 90, mineDmg: 110 },
+    resource: {
+      kind: 'mode', label: 'SIEGE', deployDur: 0.70,
+      siegeDmgMult: 1.65, siegeRateMult: 1.45, siegeSplash: 120,
+      mortarMinRange: 160, mortarMaxRange: 760, mortarSpeed: 620,
+      mortarMinFlight: 0.55, mortarMaxFlight: 1.25, mortarPeakMin: 70, mortarPeakMax: 200,
+      hullTurnRate: 5.5, hullMoveEps: 15, reverseArc: 2.36, reverseFlip: false,
+      mineInterval: 4.0, mineMax: 3, mineArmTime: 0.8, mineDetectR: 140, mineSplash: 90, mineDmg: 110,
+    },
     special: { id: 'siege_blast', name: 'SIEGE BLAST', isHeavy: true },
     boost: { id: 'ram_boost', name: 'RAM BOOST' },
     doubleTapBoost: { id: 'siege_toggle', name: 'SIEGE MODE' },
@@ -249,8 +307,20 @@ const CLASS_ABILITIES = {
   },
 };
 
-// v0.3.0 Destructible Boss Subsystems -> exposes x2.5 Reactor Vent
+// Destructible Boss & Mini-Boss Subsystems -> exposes x2.5 Reactor Vent
 const BOSS_SUBSYSTEMS = {
+  miniboss_gunboat: [
+    { id: 'bow_cannon', name: 'BOW CANNON', ox: 0, oy: 26, hp: 210 },
+    { id: 'stern_flak', name: 'STERN FLAK', ox: 0, oy: -26, hp: 190 },
+  ],
+  miniboss_crawler: [
+    { id: 'tread_l', name: 'LEFT CRAWLER POD', ox: -30, oy: 0, hp: 260 },
+    { id: 'siege_turret', name: 'SIEGE TURRET', ox: 0, oy: 22, hp: 280 },
+  ],
+  miniboss_twinmech: [
+    { id: 'pod_l', name: 'LEFT ROCKET POD', ox: -26, oy: 6, hp: 180 },
+    { id: 'pod_r', name: 'RIGHT ROCKET POD', ox: 26, oy: 6, hp: 180 },
+  ],
   boss_harbor: [
     { id: 'pod_l', name: 'PORT ROCKET POD', ox: -36, oy: 10, hp: 320 },
     { id: 'pod_r', name: 'STARBOARD ROCKET POD', ox: 36, oy: 10, hp: 320 },
@@ -269,20 +339,21 @@ const BOSS_SUBSYSTEMS = {
 };
 const REACTOR_VENT_MULT = 2.5;
 
-// v0.3.0 Destruction & Set-Piece Constants
+// Destruction & Set-Piece Constants
 const DESTRUCTION_CFG = {
   stage1Thresh: 0.66,
   stage2Thresh: 0.33,
   collapseCrushDmg: 120,
   collapseExtMult: 0.45,
   towerFallMult: 1.20,
-  fuseMinTicks: 8,   // ~133ms at 60Hz
-  fuseJitterTicks: 5, // 8..12 ticks = 133..200ms
+  fuseMinTicks: 8,
+  fuseJitterTicks: 5,
   fuseMaxPerTick: 4,
   fuseMaxHops: 6,
   fordSpeedMult: 0.55,
   rubbleEnemySpeedMult: 0.80,
   transformerBlackoutR: 420,
   transformerStunDur: 6.0,
-  scarLogCap: 600,
+  scarLogCap: 1500,
+  treadLogCap: 200,
 };

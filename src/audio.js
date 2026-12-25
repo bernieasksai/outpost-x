@@ -155,6 +155,23 @@ class SoundEngine {
       if (!this._canPlay('overheat', 0.2)) return;
       this._noise(0.35, 2200, 0.28 * vol, now);
       this._osc('sawtooth', 260, 90, 0.28, 0.22 * vol, now);
+    } else if (type === 'mortar') {
+      if (!this._canPlay('mortar', 0.12)) return;
+      this._osc('triangle', 120, 34, 0.28, 0.52 * vol, now);
+      this._osc('sine', 420, 190, 0.34, 0.12 * vol, now + 0.05);
+      this._noise(0.22, 400, 0.34 * vol, now);
+    } else if (type === 'ricochet') {
+      if (!this._canPlay('ricochet', 0.06)) return;
+      this._osc('sine', 1650, 2900, 0.09, 0.20 * vol, now);
+      this._osc('triangle', 2200, 980, 0.11, 0.14 * vol, now + 0.03);
+    } else if (type === 'medal') {
+      if (!this._canPlay('medal', 0.04)) return;
+      this._osc('triangle', 740, 1110, 0.07, 0.24 * vol, now);
+      this._osc('triangle', 1110, 1480, 0.11, 0.24 * vol, now + 0.06);
+    } else if (type === 'convoy') {
+      if (!this._canPlay('convoy', 0.25)) return;
+      this._osc('square', 440, 660, 0.10, 0.18 * vol, now);
+      this._osc('square', 440, 660, 0.10, 0.18 * vol, now + 0.14);
     } else if (type === 'swap') {
       if (!this._canPlay('swap', 0.08)) return;
       this._osc('square', 330, 660, 0.12, 0.22 * vol, now);

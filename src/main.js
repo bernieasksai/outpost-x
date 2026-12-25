@@ -426,7 +426,10 @@
 
     const p = sim.players.find(pl => pl.slot === net.localSlot) || sim.players[0];
     let aimWorld = renderer.screenToWorld(mouse.x, mouse.y);
-    if (touchState.firing && p) aimWorld = { x: p.x + touchState.ax * 220, y: p.y + touchState.ay * 220 };
+    if (touchState.firing && p) {
+      const touchR = (p.vehicle === 'tank' && p.siegeMode === 2) ? 480 : 220;
+      aimWorld = { x: p.x + touchState.ax * touchR, y: p.y + touchState.ay * touchR };
+    }
 
     return {
       mx, my,
@@ -506,11 +509,11 @@
     document.getElementById('progFill').style.width = sim.progressPct + '%';
     document.getElementById('hudObj').textContent = sim.getObjectiveText();
 
-    const boss = sim.enemies.find(e => e.isBoss);
+    const boss = sim.enemies.find(e => e.isBoss) || sim.enemies.find(e => e.isMiniBoss && Math.abs(e.y - renderer.camY) < (renderer.viewH / Math.max(0.3, renderer.camZoom)) * 0.75);
     const bossWrap = document.getElementById('bossBarWrap');
     if (boss) {
       bossWrap.classList.add('active');
-      document.getElementById('bossNameLbl').textContent = sim.mission.bossName;
+      document.getElementById('bossNameLbl').textContent = boss.isBoss ? sim.mission.bossName : (ENEMY_TYPES[boss.type] ? ENEMY_TYPES[boss.type].name : sim.mission.miniBossName);
       const pct = clamp((boss.hp / boss.maxHp) * 100, 0, 100);
       if (pct > bossTrailPct) bossTrailPct = pct;
       else bossTrailPct += (pct - bossTrailPct) * 0.08;

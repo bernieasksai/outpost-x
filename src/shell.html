@@ -205,6 +205,89 @@
   .ab-pill.swap-ready { border-color: var(--green); color: var(--green); display: inline-block; }
   #swapPill { display: none; }
 
+  /* v0.5.0 Super 3-Charge Gold Pips (integrated into existing Super pill & touch button) */
+  .spec-pill-wrap {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: var(--panel); border: 2px solid #475569; border-radius: 10px;
+    padding: calc(5px * var(--ui)) calc(11px * var(--ui));
+    pointer-events: auto;
+  }
+  .spec-pill-wrap.ready { border-color: var(--gold); }
+  .spec-pill-wrap .ab-pill {
+    background: transparent; border: none; padding: 0; border-radius: 0;
+  }
+  .super-pips {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding-left: 6px; border-left: 1.5px solid rgba(148, 163, 184, 0.35);
+  }
+  .super-pips i {
+    display: inline-block; width: clamp(10px, calc(10px * var(--ui)), 14px);
+    height: clamp(10px, calc(10px * var(--ui)), 14px);
+    border-radius: 3px; border: 1.5px solid #92400e;
+    background: rgba(15, 23, 42, 0.85);
+    transition: background 0.12s, box-shadow 0.12s;
+  }
+  .super-pips i.filled {
+    background: #facc15; border-color: #fef08a;
+    box-shadow: 0 0 6px rgba(250, 204, 21, 0.75);
+  }
+  /* Touch button integrated 3-charge gold pips (zero extra touch buttons!) */
+  #tSpecialBtn { flex-direction: column; gap: 3px; }
+  .t-pips {
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    pointer-events: none;
+  }
+  .t-pips i {
+    display: inline-block; width: 8px; height: 8px; border-radius: 2px;
+    border: 1px solid #92400e; background: rgba(15, 23, 42, 0.85);
+  }
+  .t-pips i.filled {
+    background: #facc15; border-color: #fef08a;
+    box-shadow: 0 0 5px rgba(250, 204, 21, 0.8);
+  }
+
+  /* v0.5.0 Blitz Tank Siege Loadout Toggle (MORTAR [GND] vs AA MISSILE [AIR]) */
+  .tank-loadout-pill {
+    border-color: #fb923c; color: #fb923c; display: none;
+  }
+  .tank-loadout-pill.mode-aa {
+    border-color: #38bdf8; color: #38bdf8;
+  }
+  .tank-loadout-pill:hover { filter: brightness(1.15); }
+
+  /* v0.5.0 Salvage Scrap & Supply Pad Upgrade Readout (inside .hud-left) */
+  .salvage-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    margin-top: 4px; padding-top: 3px;
+    border-top: 1px solid rgba(148, 163, 184, 0.22);
+    font-size: clamp(11px, calc(11.5px * var(--ui)), 16px); font-weight: 900;
+  }
+  .salvage-scrap {
+    color: #facc15; letter-spacing: 0.4px; white-space: nowrap;
+  }
+  .salvage-ups {
+    display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end;
+  }
+  .up-pip {
+    display: inline-block; padding: 1px 5px; border-radius: 4px;
+    font-size: clamp(10px, calc(10px * var(--ui)), 13px); font-weight: 900;
+    border: 1.5px solid #475569; background: rgba(15, 23, 42, 0.85); color: #e2e8f0;
+    line-height: 1.15;
+  }
+  .tank-loadout-chip {
+    display: none; pointer-events: auto; cursor: pointer;
+    padding: 1px 6px; border-radius: 5px;
+    font-size: clamp(10px, calc(10.5px * var(--ui)), 14px); font-weight: 900;
+    border: 1.5px solid #fb923c; background: rgba(15, 23, 42, 0.92); color: #fb923c;
+  }
+  .tank-loadout-chip.mode-aa { border-color: #38bdf8; color: #38bdf8; }
+  body.is-touch .tank-loadout-chip.active { display: inline-block; }
+  @media (max-width: 760px) and (min-height: 501px) {
+    .tank-loadout-chip.active { display: inline-block; }
+  }
+  #pauseTankLoadoutWrap { display: none; margin-top: 8px; }
+  #pauseTankLoadoutWrap.active { display: flex; justify-content: center; }
+
   /* Toast Banner — NEVER covers the top HUD / boss bar! */
   #toast {
     position: fixed;
@@ -532,6 +615,11 @@
           <div class="bar-label"><span>SHIELD</span><span id="shdText">40 / 120</span></div>
           <div class="bar-track"><div class="bar-fill" id="shdFill" style="width:33%"></div></div>
         </div>
+        <div class="salvage-row" id="hudSalvageRow">
+          <span class="salvage-scrap" id="hudScrap">⚙ SCRAP 0</span>
+          <span class="salvage-ups" id="hudUpgrades"></span>
+          <button class="tank-loadout-chip" id="tankLoadoutChip" type="button" title="Toggle Tank Siege Ammo (R)">MORTAR</button>
+        </div>
         <div class="mods-row" id="modsRow"></div>
       </div>
       <div id="allyPanel"></div>
@@ -568,7 +656,11 @@
   </div>
 
   <div class="hud-bottom">
-    <div class="ab-pill ready" id="specPill">SPACE: CARPET BOMB</div>
+    <div class="spec-pill-wrap ready" id="specPillWrap">
+      <div class="ab-pill ready" id="specPill">SPACE: CARPET BOMB</div>
+      <span class="super-pips" id="specPips" aria-label="Super Charges"><i class="filled"></i><i></i><i></i></span>
+    </div>
+    <button class="ab-pill tank-loadout-pill" id="tankLoadoutBtn" type="button" title="Switch Tank Siege Ammo (R)">R: MORTAR [GND]</button>
     <div class="ab-pill boost-ready" id="boostPill">SHIFT: BARREL DASH</div>
     <div class="ab-pill swap-ready" id="swapPill">E: SWAP VEHICLE</div>
   </div>
@@ -583,7 +675,7 @@
   <div class="touch-actions">
     <button class="touch-btn" id="tSwapBtn"><span>SWAP</span></button>
     <button class="touch-btn" id="tBoostBtn"><span>BOOST</span></button>
-    <button class="touch-btn" id="tSpecialBtn"><span>BOMB</span></button>
+    <button class="touch-btn" id="tSpecialBtn"><span>BOMB</span><span class="t-pips" id="tSpecPips"><i class="filled"></i><i></i><i></i></span></button>
   </div>
 </div>
 
@@ -617,7 +709,7 @@
           <button class="seg-btn" data-scale="xl">XL</button>
         </div>
         <div class="seg-group kb-hint">
-          <span>WASD Move • Mouse Aim/Fire • Space Special • Shift Boost • Q Siege / F Alpha • E Swap</span>
+          <span>WASD Move • Mouse Aim/Fire • Space Special • Shift Boost • Q Siege / R Tank Ammo • F Alpha • E Swap</span>
         </div>
         <div class="seg-group touch-hint">
           <span>Left Stick Move • Right Stick Aim/Fire • 2×Tap Boost (Siege) / Special (Alpha)</span>
@@ -704,6 +796,13 @@
       <button class="btn-big btn-sec" id="btnRestart">↻ RESTART MISSION</button>
       <button class="btn-big btn-sec" id="btnQuitTitle">⌂ TITLE SCREEN</button>
     </div>
+    <div class="settings-bar" id="pauseTankLoadoutWrap">
+      <div class="seg-group">
+        <span>TANK SIEGE AMMO (R):</span>
+        <button class="seg-btn active" id="pauseLoadoutMortar" type="button">MORTAR [GND]</button>
+        <button class="seg-btn" id="pauseLoadoutAa" type="button">AA MISSILE [AIR]</button>
+      </div>
+    </div>
     <div class="settings-bar" style="justify-content:center; margin-top:10px;">
       <div class="seg-group">
         <span>UI SIZE:</span>
@@ -715,7 +814,7 @@
   </div>
 </div>
 
-<div class="version-tag" id="versionTag">v0.3.0 BUILD __BUILD_ID__</div>
+<div class="version-tag" id="versionTag">v0.5.0 BUILD __BUILD_ID__</div>
 
 <script>
 /*__BUNDLE_JS__*/

@@ -293,8 +293,12 @@ class PixelAtlas {
     this._bakeTrees();
     this._bakePlayerSprites();
     this._bakeEnemySprites();
+    this._bakedMissions = new Set();
+    this._trainBaked = false;
+    this.lastMissionBakeMs = 0;
+
     this._bakeMiniBossSprites();
-    this._bakeBossSprites();
+    this._bakeSharedBossParts();
     this._bakePickupsAndMedals();
     this._bakeProjectilesAndVfx();
     this._bakeBuildingProps();
@@ -335,6 +339,81 @@ class PixelAtlas {
       idx * strip.frameW, 0, strip.frameW, strip.frameH,
       Math.round(wx - dw * 0.5), Math.round(wy - dh * 0.5), dw, dh
     );
+  }
+
+  // Bake an N-angle horizontal sprite strip (e.g. 8-angle for boss turret pods, ships, AA missiles)
+  _bakeStripN(baseCanvas, n = 8, pad = 4) {
+    const frameW = Math.ceil(Math.hypot(baseCanvas.width, baseCanvas.height)) + pad;
+    const S = (frameW & 1) ? frameW + 1 : frameW;
+    const strip = document.createElement('canvas');
+    strip.width = S * n;
+    strip.height = S;
+    const g = strip.getContext('2d');
+    g.imageSmoothingEnabled = false;
+    const hw = baseCanvas.width * 0.5;
+    const hh = baseCanvas.height * 0.5;
+    const step = (Math.PI * 2) / n;
+    for (let i = 0; i < n; i++) {
+      g.save();
+      g.translate(i * S + S * 0.5, S * 0.5);
+      g.rotate(i * step);
+      g.drawImage(baseCanvas, -Math.round(hw), -Math.round(hh));
+      g.restore();
+    }
+    return { canvas: strip, frameW: S, frameH: S, n };
+  }
+
+  drawStripN(ctx, strip, wx, wy, angle, scale = 2) {
+    if (!strip) return;
+    const n = strip.n || 8;
+    const idx = (((Math.round(angle * n / (Math.PI * 2))) % n) + n) % n;
+    const dw = strip.frameW * scale;
+    const dh = strip.frameH * scale;
+    ctx.drawImage(
+      strip.canvas,
+      idx * strip.frameW, 0, strip.frameW, strip.frameH,
+      Math.round(wx - dw * 0.5), Math.round(wy - dh * 0.5), dw, dh
+    );
+  }
+
+  // Create a 1-texel outline-only warm hit-flash mask from a PixelSurface (no flat white/yellow box!)
+  _makeRimCanvas(surf, rimCol) {
+    const out = new PixelSurface(surf.w, surf.h);
+    const w = surf.w, h = surf.h, d = surf.buf;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if ((d[y * w + x] >>> 24) === 0) continue;
+        let edge = false;
+        if (x === 0 || x === w - 1 || y === 0 || y === h - 1) edge = true;
+        else if ((d[y * w + (x - 1)] >>> 24) === 0 || (d[y * w + (x + 1)] >>> 24) === 0 ||
+                 (d[(y - 1) * w + x] >>> 24) === 0 || (d[(y + 1) * w + x] >>> 24) === 0) edge = true;
+        if (edge) out.px(x, y, rimCol);
+      }
+    }
+    return out.toCanvas();
+  }
+
+  // Lazy per-mission baking for huge modular bosses, coastal ships, and 6-car armored trains
+  prepareMission(missionIdx) {
+    const idx = missionIdx | 0;
+    if (this._bakedMissions.has(idx)) return 0;
+    const t0 = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+    if (idx === 0) {
+      this._bakeBossHarbor();
+      this._bakeCoastalShips();
+    } else if (idx === 1) {
+      this._bakeBossGoliath();
+      this._bakeTrainSprites();
+    } else if (idx === 2) {
+      this._bakeBossDreadnought();
+      this._bakeTrainSprites();
+    } else {
+      this._bakeBossHarbor();
+    }
+    this._bakedMissions.add(idx);
+    const t1 = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+    this.lastMissionBakeMs = +(t1 - t0).toFixed(2);
+    return this.lastMissionBakeMs;
   }
 
   // ---------------------------------------------------------------------------
@@ -995,116 +1074,565 @@ class PixelAtlas {
   // ---------------------------------------------------------------------------
   // 6. FINAL BOSS PIXEL SPRITES (M1 Harbor, M2 Goliath, M3 Dreadnought + Subsystems)
   // ---------------------------------------------------------------------------
-  _bakeBossSprites() {
+  // ---------------------------------------------------------------------------
+  // 6. SHARED BOSS TURRET PODS & v0.5.0 LAZY PER-MISSION BOSSES / SHIPS / TRAINS
+  // ---------------------------------------------------------------------------
+  _bakeSharedBossParts() {
     const R = PIXEL_RAMPS;
 
-    // M1 Boss: HARBOR COMMAND GUNSHIP (Massive crimson-steel twin-wing aerial fortress)
+    // 8-angle Destructible Boss/Frigate Turret Pod — INTACT (18x18 facing +X)
     {
-      const s = new PixelSurface(68, 60);
-      // Tail boom & rear stabilizer
-      s.bevelRect(3, 25, 18, 10, R.crimson, { fill: R.crimson[3], hi: R.crimson[5], lo: R.crimson[1], out: R.crimson[0] });
-      s.bevelRect(2, 15, 6, 30, R.gunmetal, { fill: R.gunmetal[3], hi: R.gunmetal[5], lo: R.gunmetal[1], out: R.gunmetal[0] });
-      // Huge swept weapon wings
-      s.poly([[22, 28], [32, 3], [44, 6], [42, 28], [44, 54], [32, 57]], R.crimson[3]);
-      s.line(32, 3, 44, 6, R.crimson[6]);
-      s.line(22, 27, 32, 4, R.crimson[5]);
-      // Gold squadron stripes on wings
-      s.rect(34, 9, 7, 3, R.gold[5]);
-      s.rect(34, 48, 7, 3, R.gold[5]);
-      // Main armored command hull
-      s.bevelRect(18, 17, 36, 26, R.crimson, { fill: R.crimson[4], hi: R.crimson[6], lo: R.crimson[2], out: R.crimson[0] });
-      s.poly([[54, 18], [65, 24], [65, 36], [54, 42]], R.crimson[4]);
-      // Multi-pane command canopy
-      s.rect(46, 22, 11, 16, R.cyan[2]);
-      s.rect(48, 23, 8, 6, R.cyan[5]);
-      s.rect(50, 23, 4, 3, R.cyan[6]);
-      // Heavy twin rotor hubs
-      s.circle(32, 22, 4, R.asphalt[5]);
-      s.circle(32, 38, 4, R.asphalt[5]);
-      s.rivets(20, 19, 32, 22, 6, R.crimson[0], R.crimson[6]);
-      s.outline(R.crimson[0]);
-      this.sprites.bossHarbor = s.toCanvas();
+      const s = new PixelSurface(18, 18);
+      s.bevelRect(2, 3, 11, 12, R.ochre, { fill: R.ochre[4], hi: R.ochre[6], lo: R.ochre[1], out: R.ochre[0] });
+      s.rect(4, 5, 7, 8, R.gunmetal[3]);
+      s.circle(7, 9, 2.5, R.crimson[5]);
+      s.px(6, 8, R.gold[6]);
+      // Twin stubby autocannon barrels (+X)
+      s.rect(12, 5, 5, 2, R.gunmetal[4]); s.rect(12, 5, 5, 1, R.gunmetal[6]);
+      s.rect(12, 11, 5, 2, R.gunmetal[4]); s.rect(12, 11, 5, 1, R.gunmetal[6]);
+      s.outline(R.black);
+      const base = s.toCanvas();
+      this.sprites.subIntact = base;
+      this.strips.subTurretIntact = this._bakeStripN(base, 8, 2);
     }
 
-    // M2 Boss: SIEGE GOLIATH HEAVY TANK (Colossal dual-tread land battleship)
+    // 8-angle Destructible Boss/Frigate Turret Pod — DAMAGED (cracked/scorched/amber sparks)
     {
-      const s = new PixelSurface(70, 68);
-      // Giant dual tracks left & right (boss faces South +Y toward player, we draw canonical facing +Y or rotate)
-      // Note: Bosses in render.js orient with e.angle or upright; we bake canonical facing +X for strip32 OR upright.
-      // Let's bake facing +X and also provide 32-angle strip so it rotates smoothly!
-      for (const ty of [3, 53]) {
-        s.rect(4, ty, 62, 12, R.asphalt[1]);
-        for (let tx = 6; tx < 64; tx += 6) {
-          s.rect(tx, ty + 1, 4, 10, R.asphalt[4]);
-          s.rect(tx, ty + 1, 4, 2, R.asphalt[5]);
+      const s = new PixelSurface(18, 18);
+      s.bevelRect(2, 3, 11, 12, R.rust, { fill: R.rust[3], hi: R.ochre[4], lo: R.rust[1], out: R.black });
+      s.rect(4, 5, 7, 8, R.asphalt[2]);
+      s.line(3, 5, 11, 13, R.black);
+      s.px(6, 8, R.fire[5]); s.px(8, 10, R.gold[6]); s.px(10, 6, R.fire[4]);
+      // Bent/scorched barrels
+      s.rect(12, 5, 5, 2, R.asphalt[4]);
+      s.rect(12, 11, 4, 2, R.rust[4]);
+      s.outline(R.black);
+      this.strips.subTurretDamaged = this._bakeStripN(s.toCanvas(), 8, 2);
+    }
+
+    // Destroyed Boss/Frigate Turret Socket — SMOLDERING CRATER
+    {
+      const s = new PixelSurface(18, 18);
+      s.circle(9, 9, 7, R.asphalt[1]);
+      s.circle(9, 9, 5.5, R.black);
+      // Jagged scorched rim & exposed glowing embers
+      s.line(3, 5, 7, 8, R.rust[3]);
+      s.line(14, 4, 10, 8, R.rust[4]);
+      s.line(4, 13, 8, 10, R.asphalt[4]);
+      s.line(13, 14, 10, 10, R.asphalt[3]);
+      s.circle(9, 9, 2.5, R.fire[3]);
+      s.px(9, 9, R.fire[5]);
+      s.px(8, 8, R.gold[6]);
+      this.sprites.subSocketBroken = s.toCanvas();
+      this.sprites.subBroken = this.sprites.subSocketBroken;
+    }
+
+    // v0.5.0 Clutter: 4-frame spinning glinty brass mortar shell casings (8x10)
+    this.sprites.casingFrames = [];
+    for (let f = 0; f < 4; f++) {
+      const s = new PixelSurface(8, 10);
+      if (f === 0) {
+        s.rect(2, 1, 4, 8, R.gold[4]);
+        s.rect(2, 1, 2, 8, R.gold[5]);
+        s.rect(2, 1, 1, 6, R.gold[6]);
+        s.rect(2, 8, 4, 1, R.gold[2]);
+        s.px(3, 2, R.white);
+      } else if (f === 1) {
+        s.poly([[4, 1], [7, 4], [4, 9], [1, 6]], R.gold[4]);
+        s.line(4, 1, 6, 4, R.gold[6]);
+        s.px(4, 3, R.white);
+      } else if (f === 2) {
+        s.rect(1, 3, 6, 4, R.gold[4]);
+        s.rect(1, 3, 6, 2, R.gold[6]);
+        s.rect(6, 3, 1, 4, R.gold[2]);
+        s.px(2, 4, R.white);
+      } else {
+        s.poly([[3, 1], [7, 6], [4, 9], [1, 4]], R.gold[4]);
+        s.line(3, 1, 1, 4, R.gold[6]);
+        s.px(3, 4, R.white);
+      }
+      s.outline(R.gold[0]);
+      this.sprites.casingFrames.push(s.toCanvas());
+    }
+
+    // v0.5.0 Walkable Blast Debris Pixel Props (4 variants, 16x16, stamped into 0.5x scar chunks)
+    this.sprites.debrisProps = [];
+    // 0: Bent steel I-beam girder
+    {
+      const s = new PixelSurface(16, 16);
+      s.rect(2, 6, 12, 4, R.gunmetal[2]);
+      s.rect(2, 6, 12, 1, R.gunmetal[5]);
+      s.rect(2, 9, 12, 1, R.black);
+      s.px(5, 7, R.rust[4]); s.px(10, 8, R.rust[3]);
+      this.sprites.debrisProps.push(s.toCanvas());
+    }
+    // 1: Cracked concrete slab chunks
+    {
+      const s = new PixelSurface(16, 16);
+      s.poly([[2, 4], [10, 2], [14, 9], [8, 13], [3, 11]], R.concrete[2]);
+      s.poly([[3, 5], [9, 3], [12, 8], [7, 11]], R.concrete[4]);
+      s.line(5, 4, 10, 11, R.black);
+      s.px(4, 6, R.concrete[5]);
+      this.sprites.debrisProps.push(s.toCanvas());
+    }
+    // 2: Scorched armor plate with rivets
+    {
+      const s = new PixelSurface(16, 16);
+      s.bevelRect(2, 3, 12, 10, R.asphalt, { fill: R.asphalt[2], hi: R.asphalt[4], lo: R.asphalt[0], out: R.black });
+      s.ditherRect(4, 5, 8, 6, R.rust[2], R.asphalt[1], 0.5);
+      s.px(4, 4, R.gunmetal[5]); s.px(11, 4, R.gunmetal[5]);
+      s.px(4, 11, R.gunmetal[5]); s.px(11, 11, R.gunmetal[5]);
+      this.sprites.debrisProps.push(s.toCanvas());
+    }
+    // 3: Shredded tank tread / tire fragment
+    {
+      const s = new PixelSurface(16, 16);
+      s.rect(3, 5, 10, 6, R.asphalt[1]);
+      for (let x = 4; x < 12; x += 3) s.rect(x, 6, 2, 4, R.asphalt[4]);
+      s.outline(R.black);
+      this.sprites.debrisProps.push(s.toCanvas());
+    }
+
+    // Oil slick scar stamp for sunk coastal ships (32x24)
+    {
+      const s = new PixelSurface(32, 24);
+      s.ellipse(16, 12, 14, 9, _rgbaToU32(10, 14, 22, 175), 0.75);
+      s.ellipse(14, 11, 9, 5, _rgbaToU32(34, 48, 72, 140), 0.55);
+      s.ellipse(18, 13, 6, 3, _rgbaToU32(72, 44, 88, 115), 0.45);
+      this.sprites.oilSlick = s.toCanvas();
+    }
+
+    // Supply Pad Upgrade Visual Pods (orbiting Turret Pod & A2G Missile Pod)
+    {
+      const s = new PixelSurface(12, 12);
+      s.bevelRect(2, 2, 8, 8, R.gold, { fill: R.gold[4], hi: R.gold[6], lo: R.gold[1], out: R.black });
+      s.rect(5, 0, 2, 4, R.gunmetal[5]);
+      s.px(5, 5, R.white);
+      this.sprites.turretPodOrb = s.toCanvas();
+    }
+    {
+      const s = new PixelSurface(12, 12);
+      s.bevelRect(2, 2, 8, 8, R.ochre, { fill: R.ochre[4], hi: R.ochre[6], lo: R.ochre[1], out: R.black });
+      s.rect(3, 1, 2, 4, R.crimson[5]);
+      s.rect(7, 1, 2, 4, R.crimson[5]);
+      s.px(4, 2, R.white);
+      this.sprites.missilePodOrb = s.toCanvas();
+    }
+  }
+
+  // ---- M1 BOSS: HARBOR COMMAND GUNSHIP (96x84 texels, upright facing South +Y, 3 phases) ----
+  _bakeBossHarbor() {
+    if (this.sprites.bossHarborPhases) return;
+    const R = PIXEL_RAMPS;
+    const phases = [];
+    for (let ph = 0; ph < 3; ph++) {
+      const s = new PixelSurface(96, 84);
+      // Rear tail boom & stabilizer (North / top)
+      s.bevelRect(39, 3, 18, 22, R.crimson, { fill: R.crimson[3], hi: R.crimson[5], lo: R.crimson[1], out: R.crimson[0] });
+      s.bevelRect(24, 4, 48, 8, R.gunmetal, { fill: R.gunmetal[3], hi: R.gunmetal[5], lo: R.gunmetal[1], out: R.gunmetal[0] });
+      s.rect(28, 6, 40, 2, R.gold[5]);
+
+      // Massive swept armored weapon wings (Port & Starboard)
+      s.poly([[48, 26], [6, 36], [10, 56], [48, 52]], R.crimson[3]);
+      s.poly([[48, 26], [90, 36], [86, 56], [48, 52]], R.crimson[3]);
+      s.ditherRect(12, 38, 72, 14, R.crimson[3], R.crimson[4], 0.45);
+      // Leading-edge wing highlight & gold squadron stripes
+      s.line(6, 36, 48, 26, R.crimson[6]);
+      s.line(90, 36, 48, 26, R.crimson[6]);
+      s.rect(14, 40, 12, 4, R.gold[5]);
+      s.rect(70, 40, 12, 4, R.gold[5]);
+      s.rect(16, 46, 8, 3, R.gunmetal[5]);
+      s.rect(72, 46, 8, 3, R.gunmetal[5]);
+
+      // Twin armored wing-root rotor nacelles
+      s.bevelRect(19, 28, 16, 22, R.gunmetal, { fill: R.gunmetal[3], hi: R.gunmetal[5], lo: R.gunmetal[1], out: R.black });
+      s.bevelRect(61, 28, 16, 22, R.gunmetal, { fill: R.gunmetal[3], hi: R.gunmetal[5], lo: R.gunmetal[1], out: R.black });
+      s.circle(27, 39, 5, R.asphalt[5]); s.circle(27, 39, 2, R.gold[5]);
+      s.circle(69, 39, 5, R.asphalt[5]); s.circle(69, 39, 2, R.gold[5]);
+
+      // Central heavy armored command fuselage
+      s.bevelRect(33, 20, 30, 48, R.crimson, { fill: R.crimson[4], hi: R.crimson[6], lo: R.crimson[2], out: R.crimson[0] });
+      s.poly([[34, 68], [40, 79], [56, 79], [62, 68]], R.crimson[4]);
+      // Multi-pane forward command cockpit canopy (facing South +Y)
+      s.rect(39, 56, 18, 13, R.cyan[2]);
+      s.rect(41, 58, 14, 6, R.cyan[5]);
+      s.rect(43, 59, 6, 3, R.cyan[6]);
+      s.px(44, 60, R.white);
+      // Heavy rivets along fuselage
+      s.rivets(35, 24, 26, 30, 6, R.crimson[0], R.gold[5]);
+
+      // Phase 2+: Armor peel, scorched cracks & glowing power conduits
+      if (ph >= 1) {
+        s.bevelRect(18, 42, 12, 8, R.asphalt, { fill: R.asphalt[1], hi: R.rust[3], lo: R.black, out: R.black });
+        s.bevelRect(66, 42, 12, 8, R.asphalt, { fill: R.asphalt[1], hi: R.rust[3], lo: R.black, out: R.black });
+        s.rect(20, 45, 8, 2, R.fire[4]);
+        s.rect(68, 45, 8, 2, R.fire[4]);
+        s.line(37, 30, 45, 42, R.black);
+        s.line(58, 32, 51, 44, R.black);
+      }
+      // Phase 3: Blazing exposed central reactor grille & superheated vents
+      if (ph >= 2) {
+        s.bevelRect(39, 32, 18, 18, R.asphalt, { fill: R.black, hi: R.rust[4], lo: R.black, out: R.crimson[0] });
+        s.circle(48, 41, 6, R.fire[4]);
+        s.circle(48, 41, 4, R.gold[5]);
+        s.circle(48, 41, 2, R.white);
+        s.rect(21, 44, 6, 3, R.gold[6]);
+        s.rect(69, 44, 6, 3, R.gold[6]);
+      }
+
+      s.outline(R.black);
+      phases.push(s.toCanvas());
+      if (ph === 0) this.sprites.bossHarborRim = this._makeRimCanvas(s, R.gold[5]);
+    }
+    this.sprites.bossHarborPhases = phases;
+    this.sprites.bossHarbor = phases[0];
+  }
+
+  // ---- M2 BOSS: SIEGE GOLIATH LAND BATTLESHIP (100x92 texels, upright facing South +Y, 3 phases) ----
+  _bakeBossGoliath() {
+    if (this.sprites.bossGoliathPhases) return;
+    const R = PIXEL_RAMPS;
+    const phases = [];
+    for (let ph = 0; ph < 3; ph++) {
+      const s = new PixelSurface(100, 92);
+      // Giant dual armored tank treads (West & East)
+      for (const tx of [4, 78]) {
+        s.rect(tx, 6, 18, 80, R.asphalt[1]);
+        for (let ty = 8; ty < 84; ty += 6) {
+          s.rect(tx + 2, ty, 14, 4, R.asphalt[4]);
+          s.rect(tx + 2, ty, 14, 1, R.asphalt[5]);
         }
+        s.rect(tx, 6, 18, 2, R.black);
+        s.rect(tx, 84, 18, 2, R.black);
       }
-      // Massive sloped crimson-ochre fortress hull
-      s.bevelRect(7, 14, 56, 40, R.crimson, { fill: R.crimson[3], hi: R.crimson[5], lo: R.crimson[1], out: R.crimson[0] });
-      s.ditherRect(10, 17, 50, 34, R.crimson[3], R.crimson[4], 0.45);
-      // Heavy yellow-ochre reactive armor skirts
-      s.bevelRect(12, 15, 44, 5, R.ochre, { fill: R.ochre[4], hi: R.ochre[6], lo: R.ochre[2], out: R.ochre[0] });
-      s.bevelRect(12, 48, 44, 5, R.ochre, { fill: R.ochre[4], hi: R.ochre[6], lo: R.ochre[2], out: R.ochre[0] });
-      // Central super-heavy siege turret
-      s.bevelRect(20, 22, 26, 24, R.crimson, { fill: R.crimson[4], hi: R.crimson[6], lo: R.crimson[2], out: R.crimson[0] });
-      // Twin massive siege cannon barrels (+X)
-      for (const by of [26, 37]) {
-        s.rect(46, by, 21, 5, R.gunmetal[3]);
-        s.rect(46, by, 21, 1, R.gunmetal[6]);
-        s.rect(63, by - 1, 5, 7, R.gunmetal[5]);
+
+      // Colossal sloped crimson-steel hull
+      s.bevelRect(19, 10, 62, 72, R.crimson, { fill: R.crimson[3], hi: R.crimson[5], lo: R.crimson[1], out: R.crimson[0] });
+      s.ditherRect(23, 14, 54, 64, R.crimson[3], R.crimson[4], 0.48);
+
+      // Heavy ochre reactive armor side skirts (peel in Phase 2+)
+      if (ph === 0) {
+        s.bevelRect(20, 18, 8, 54, R.ochre, { fill: R.ochre[4], hi: R.ochre[6], lo: R.ochre[2], out: R.ochre[0] });
+        s.bevelRect(72, 18, 8, 54, R.ochre, { fill: R.ochre[4], hi: R.ochre[6], lo: R.ochre[2], out: R.ochre[0] });
+      } else {
+        s.bevelRect(20, 18, 8, 24, R.ochre, { fill: R.ochre[3], hi: R.ochre[5], lo: R.rust[1], out: R.black });
+        s.bevelRect(72, 44, 8, 26, R.ochre, { fill: R.ochre[3], hi: R.ochre[5], lo: R.rust[1], out: R.black });
+        s.rect(21, 46, 6, 22, R.asphalt[1]);
+        s.rect(73, 20, 6, 20, R.asphalt[1]);
+        s.rect(22, 50, 4, 12, R.fire[4]);
+        s.rect(74, 24, 4, 12, R.fire[4]);
       }
-      s.rivets(10, 21, 48, 26, 6, R.crimson[0], R.gold[5]);
+
+      // Rear exhaust furnace manifold (North / top)
+      s.bevelRect(30, 12, 40, 12, R.gunmetal, { fill: R.gunmetal[2], hi: R.gunmetal[4], lo: R.gunmetal[0], out: R.black });
+      for (let vx = 34; vx <= 62; vx += 7) {
+        s.rect(vx, 15, 4, 6, ph >= 1 ? R.fire[4] : R.asphalt[1]);
+      }
+
+      // Central super-heavy siege turret deck
+      s.bevelRect(31, 30, 38, 34, R.crimson, { fill: R.crimson[4], hi: R.crimson[6], lo: R.crimson[2], out: R.crimson[0] });
+      s.bevelRect(37, 36, 26, 22, R.gunmetal, { fill: R.gunmetal[3], hi: R.gunmetal[5], lo: R.gunmetal[1], out: R.black });
+
+      // Twin colossal forward siege cannons (facing South +Y)
+      for (const bx of [39, 54]) {
+        s.rect(bx, 62, 7, 26, R.gunmetal[3]);
+        s.rect(bx, 62, 2, 26, R.gunmetal[6]);
+        s.rect(bx - 1, 83, 9, 5, R.gunmetal[5]);
+        s.rect(bx + 1, 87, 5, 2, R.gold[5]);
+      }
+
+      // Phase 3: Shattered deck + blazing open reactor furnace
+      if (ph >= 2) {
+        s.circle(50, 47, 8, R.black);
+        s.circle(50, 47, 6, R.fire[4]);
+        s.circle(50, 47, 4, R.gold[5]);
+        s.circle(50, 47, 2, R.white);
+        s.line(28, 32, 42, 44, R.black);
+        s.line(71, 34, 58, 46, R.black);
+      }
+
+      s.rivets(26, 26, 48, 48, 8, R.crimson[0], R.gold[5]);
       s.outline(R.black);
-      this.sprites.bossGoliath = s.toCanvas();
+      phases.push(s.toCanvas());
+      if (ph === 0) this.sprites.bossGoliathRim = this._makeRimCanvas(s, R.gold[5]);
+    }
+    this.sprites.bossGoliathPhases = phases;
+    this.sprites.bossGoliath = phases[0];
+  }
+
+  // ---- M3 BOSS: OUTPOST X DREADNOUGHT (128x104 texels, upright facing South +Y, 3 phases) ----
+  _bakeBossDreadnought() {
+    if (this.sprites.bossDreadnoughtPhases) return;
+    const R = PIXEL_RAMPS;
+    const phases = [];
+    for (let ph = 0; ph < 3; ph++) {
+      const s = new PixelSurface(128, 104);
+      // Quad heavy armored barge sponsons (West & East)
+      for (const sx of [4, 106]) {
+        s.bevelRect(sx, 14, 18, 76, R.asphalt, { fill: R.asphalt[2], hi: R.asphalt[5], lo: R.asphalt[0], out: R.black });
+        for (let sy = 18; sy < 86; sy += 8) s.rect(sx + 3, sy, 12, 4, R.asphalt[4]);
+      }
+
+      // Massive crimson-steel fortress hull
+      s.bevelRect(20, 10, 88, 78, R.crimson, { fill: R.crimson[4], hi: R.crimson[6], lo: R.crimson[2], out: R.crimson[0] });
+      s.ditherRect(24, 14, 80, 70, R.crimson[3], R.crimson[4], 0.45);
+
+      // Vivid high-contrast gold/yellow tactical trim (stands out sharply against dark M3 Citadel!)
+      s.rect(22, 12, 84, 4, R.gold[5]);
+      s.rect(22, 82, 84, 4, R.gold[5]);
+      s.rect(22, 12, 4, 74, R.gold[5]);
+      s.rect(102, 12, 4, 74, R.gold[5]);
+
+      // Inner stepped gunmetal citadel superstructure
+      s.bevelRect(30, 20, 68, 56, R.gunmetal, { fill: R.gunmetal[3], hi: R.gunmetal[5], lo: R.gunmetal[1], out: R.black });
+      s.bevelRect(40, 28, 48, 40, R.crimson, { fill: R.crimson[4], hi: R.crimson[6], lo: R.crimson[1], out: R.crimson[0] });
+
+      // Central core reactor dome
+      s.circle(64, 48, 12, R.gunmetal[2]);
+      s.circle(64, 48, 9, ph >= 2 ? R.cyan[5] : R.gold[4]);
+      s.circle(64, 48, 6, ph >= 2 ? R.white : R.gold[6]);
+      if (ph >= 1) {
+        // Phase 2+: Sheared armor plates + glowing plasma fissures
+        s.rect(26, 36, 12, 18, R.asphalt[1]);
+        s.rect(90, 36, 12, 18, R.asphalt[1]);
+        s.rect(29, 39, 6, 12, R.fire[5]);
+        s.rect(93, 39, 6, 12, R.fire[5]);
+        s.line(42, 30, 56, 44, R.gold[6]);
+        s.line(86, 30, 72, 44, R.gold[6]);
+      }
+      if (ph >= 2) {
+        // Phase 3: Open superheated cyan/crimson plasma lattice
+        s.line(34, 48, 94, 48, R.cyan[5]);
+        s.line(64, 24, 64, 72, R.cyan[5]);
+        s.circle(64, 48, 11, R.cyan[4]);
+        s.circle(64, 48, 7, R.gold[6]);
+        s.circle(64, 48, 4, R.white);
+      }
+
+      // Triple forward dreadnought main batteries (facing South +Y)
+      for (const bx of [46, 61, 76]) {
+        s.rect(bx, 74, 6, 26, R.gunmetal[4]);
+        s.rect(bx, 74, 2, 26, R.gunmetal[6]);
+        s.rect(bx - 1, 95, 8, 5, R.gunmetal[5]);
+        s.rect(bx + 1, 98, 4, 2, R.gold[6]);
+      }
+
+      s.rivets(28, 18, 72, 60, 8, R.crimson[0], R.gold[6]);
+      s.outline(R.black);
+      phases.push(s.toCanvas());
+      if (ph === 0) this.sprites.bossDreadnoughtRim = this._makeRimCanvas(s, R.gold[6]);
+    }
+    this.sprites.bossDreadnoughtPhases = phases;
+    this.sprites.bossDreadnought = phases[0];
+  }
+
+  // ---- M1 COASTAL SHIPS: PATROL GUNBOAT & COASTAL FRIGATE + WAKES + SINKING ----
+  _bakeCoastalShips() {
+    if (this.strips.gunboatPatrol) return;
+    const R = PIXEL_RAMPS;
+
+    // Patrol Gunboat (38x20 facing +X, 8-angle strip)
+    {
+      const s = new PixelSurface(38, 20);
+      // Pointed naval hull facing +X
+      s.poly([[3, 4], [26, 3], [36, 10], [26, 17], [3, 16]], R.gunmetal[3]);
+      s.poly([[5, 6], [24, 5], [32, 10], [24, 15], [5, 14]], R.gunmetal[4]);
+      s.line(26, 3, 36, 10, R.gunmetal[6]);
+      // Armored bridge cabin + cyan viewport
+      s.bevelRect(10, 6, 10, 8, R.gunmetal, { fill: R.gunmetal[2], hi: R.gunmetal[5], lo: R.gunmetal[0], out: R.black });
+      s.rect(17, 7, 2, 6, R.cyan[5]);
+      // Forward deck cannon
+      s.circle(25, 10, 2.5, R.crimson[4]);
+      s.rect(26, 9, 6, 2, R.gunmetal[6]);
+      // Stern wake exhaust & crimson naval stripe
+      s.rect(5, 7, 3, 6, R.crimson[5]);
+      s.outline(R.black);
+      this.strips.gunboatPatrol = this._bakeStripN(s.toCanvas(), 8, 4);
     }
 
-    // M3 Boss: OUTPOST X DREADNOUGHT (Bright crimson-steel fortress with vivid yellow/gold trim!)
+    // Coastal Frigate (68x36 facing +X, 8-angle strip)
     {
-      const s = new PixelSurface(76, 74);
-      // Quad heavy armored sponsons
-      for (const ty of [3, 61]) {
-        s.rect(6, ty, 64, 10, R.asphalt[2]);
-        for (let tx = 8; tx < 68; tx += 6) s.rect(tx, ty + 1, 4, 8, R.asphalt[5]);
-      }
-      // Main crimson-steel citadel hull
-      s.bevelRect(8, 12, 60, 50, R.crimson, { fill: R.crimson[4], hi: R.crimson[6], lo: R.crimson[2], out: R.crimson[0] });
-      // Bright yellow/gold tactical trim (high contrast against dark M3 Citadel!)
-      s.rect(10, 14, 56, 3, R.gold[5]);
-      s.rect(10, 57, 56, 3, R.gold[5]);
-      s.rect(63, 14, 3, 46, R.gold[5]);
-      // Inner armored deck & gunmetal superstructure
-      s.bevelRect(16, 20, 42, 34, R.gunmetal, { fill: R.gunmetal[3], hi: R.gunmetal[5], lo: R.gunmetal[1], out: R.gunmetal[0] });
-      // Core reactor housing (center-left)
-      s.bevelRect(24, 28, 18, 18, R.crimson, { fill: R.crimson[5], hi: R.crimson[6], lo: R.crimson[2], out: R.crimson[0] });
-      s.circle(33, 37, 5, R.gold[5]);
-      s.circle(33, 37, 3, R.gold[6]);
-      // Triple forward dreadnought cannons (+X)
-      for (const by of [24, 35, 46]) {
-        s.rect(56, by, 17, 4, R.gunmetal[4]);
-        s.rect(56, by, 17, 1, R.gunmetal[6]);
-        s.px(72, by + 1, R.gold[6]);
-      }
-      s.rivets(12, 18, 50, 38, 6, R.crimson[0], R.gold[6]);
+      const s = new PixelSurface(68, 36);
+      // Wide warship hull facing +X
+      s.poly([[4, 7], [48, 5], [65, 18], [48, 31], [4, 29]], R.gunmetal[2]);
+      s.poly([[6, 9], [46, 8], [60, 18], [46, 28], [6, 27]], R.gunmetal[3]);
+      s.ditherRect(10, 11, 36, 14, R.gunmetal[3], R.gunmetal[4], 0.45);
+      // Deck markings & stern helipad H
+      s.rect(8, 12, 12, 12, R.asphalt[2]);
+      s.rect(10, 14, 2, 8, R.gold[5]); s.rect(16, 14, 2, 8, R.gold[5]); s.rect(10, 17, 8, 2, R.gold[5]);
+      // Central superstructure bridge & radar mast
+      s.bevelRect(24, 10, 18, 16, R.gunmetal, { fill: R.gunmetal[4], hi: R.gunmetal[6], lo: R.gunmetal[1], out: R.black });
+      s.rect(38, 12, 3, 12, R.cyan[5]);
+      s.circle(31, 18, 3, R.crimson[5]);
+      s.px(31, 18, R.gold[6]);
+      // Crimson naval stripes
+      s.rect(45, 10, 4, 16, R.crimson[4]);
+      s.rivets(12, 10, 34, 16, 6, R.black, R.gunmetal[6]);
       s.outline(R.black);
-      this.sprites.bossDreadnought = s.toCanvas();
+      this.strips.gunboatHeavy = this._bakeStripN(s.toCanvas(), 8, 4);
     }
 
-    // Destructible Boss Subsystem Pod (intact vs destroyed)
+    // 3-frame animated pixel V-wake & bow foam (24x28)
+    this.sprites.wakeFrames = [];
+    for (let f = 0; f < 3; f++) {
+      const s = new PixelSurface(24, 28);
+      const shift = f * 2;
+      s.line(22, 14, 4, 4 + (shift & 3), R.cyan[6]);
+      s.line(22, 14, 4, 24 - (shift & 3), R.cyan[6]);
+      s.line(18, 14, 2, 7 + ((shift + 1) & 3), R.cyan[4]);
+      s.line(18, 14, 2, 21 - ((shift + 1) & 3), R.cyan[4]);
+      for (let k = 0; k < 4; k++) {
+        const px = 4 + ((k * 5 + shift) % 16);
+        s.px(px, 14 + (k % 2 === 0 ? -2 : 2), R.white);
+      }
+      this.sprites.wakeFrames.push(s.toCanvas());
+    }
+  }
+
+  // ---- M2 & M3 6-CAR ARMORED TRAIN SPRITES + CAR TURRET STRIPS ----
+  _bakeTrainSprites() {
+    if (this._trainBaked) return;
+    this._trainBaked = true;
+    const R = PIXEL_RAMPS;
+    this.sprites.trainCars = {};
+
+    const specs = [
+      { kind: 'loco',    w: 86, h: 34 },
+      { kind: 'twin',    w: 74, h: 31 },
+      { kind: 'flak',    w: 74, h: 31 },
+      { kind: 'supply',  w: 72, h: 30 },
+      { kind: 'heavy',   w: 76, h: 32 },
+      { kind: 'caboose', w: 72, h: 30 },
+    ];
+
+    for (const sp of specs) {
+      const buildCar = (mode) => {
+        const s = new PixelSurface(sp.w, sp.h);
+        const w = sp.w, h = sp.h;
+        if (mode === 'breached') {
+          // Wrecked/derailed passable gap: charred bogie stubs & twisted plates at ends
+          s.rect(2, 6, 12, h - 12, R.asphalt[1]);
+          s.rect(w - 14, 6, 12, h - 12, R.asphalt[1]);
+          s.line(6, 8, 16, h - 8, R.rust[3]);
+          s.line(w - 6, 8, w - 16, h - 8, R.rust[3]);
+          s.ditherRect(14, 9, w - 28, h - 18, R.black, R.asphalt[0], 0.35);
+          s.px(10, 14, R.fire[4]); s.px(w - 11, 16, R.fire[4]);
+          return s.toCanvas();
+        }
+
+        const damaged = mode === 'damaged';
+        // Steel wheel bogies protruding slightly at top/bottom
+        for (const wx of [10, w - 22]) {
+          s.rect(wx, 1, 12, 3, R.asphalt[4]);
+          s.rect(wx, h - 4, 12, 3, R.asphalt[4]);
+        }
+
+        if (sp.kind === 'loco') {
+          // Armored Locomotive (facing +X with sloped cowcatcher plow)
+          s.bevelRect(3, 4, w - 14, h - 8, R.crimson, {
+            fill: damaged ? R.rust[2] : R.crimson[3], hi: R.crimson[5], lo: R.crimson[1], out: R.black
+          });
+          // Sloped iron cowcatcher (+X nose)
+          s.poly([[w - 12, 4], [w - 2, 10], [w - 2, h - 10], [w - 12, h - 4]], R.gunmetal[4]);
+          s.line(w - 12, 4, w - 2, 10, R.gold[5]);
+          s.line(w - 12, h - 4, w - 2, h - 10, R.gold[5]);
+          // Armored cab & cyan windshield
+          s.bevelRect(8, 7, 22, h - 14, R.gunmetal, { fill: R.gunmetal[3], hi: R.gunmetal[5], lo: R.gunmetal[1], out: R.black });
+          s.rect(26, 9, 3, h - 18, R.cyan[5]);
+          // Boiler & heavy smokestack with glowing furnace grille
+          s.bevelRect(34, 8, 34, h - 16, R.gunmetal, { fill: R.gunmetal[2], hi: R.gunmetal[5], lo: R.gunmetal[0], out: R.black });
+          s.circle(56, h >> 1, 5, R.asphalt[1]);
+          s.circle(56, h >> 1, 3, R.fire[4]);
+          s.rect(w - 5, (h >> 1) - 3, 3, 6, R.gold[6]); // bright headlight
+        } else if (sp.kind === 'supply') {
+          // Volatile Ammo Car (bright ochre/amber canisters + crimson hazard chevrons)
+          s.bevelRect(3, 4, w - 6, h - 8, R.ochre, {
+            fill: damaged ? R.rust[3] : R.ochre[4], hi: R.ochre[6], lo: R.ochre[1], out: R.black
+          });
+          for (let cx = 9; cx < w - 16; cx += 16) {
+            s.bevelRect(cx, 7, 13, h - 14, R.crimson, { fill: R.crimson[4], hi: R.crimson[6], lo: R.crimson[2], out: R.black });
+            s.rect(cx + 2, (h >> 1) - 2, 9, 4, R.gold[5]);
+          }
+        } else if (sp.kind === 'heavy') {
+          // Railgun Siege Car (dark crimson/gunmetal + glowing cyan capacitor coils)
+          s.bevelRect(3, 4, w - 6, h - 8, R.gunmetal, {
+            fill: damaged ? R.rust[2] : R.gunmetal[2], hi: R.gunmetal[5], lo: R.gunmetal[0], out: R.black
+          });
+          s.rect(6, 6, w - 12, 3, R.crimson[5]);
+          s.rect(6, h - 9, w - 12, 3, R.crimson[5]);
+          for (let cx = 10; cx < w - 14; cx += 12) {
+            s.rect(cx, 11, 5, h - 22, R.cyan[4]);
+            s.rect(cx + 1, 12, 2, h - 24, R.cyan[6]);
+          }
+          s.circle(w >> 1, h >> 1, 7, R.gunmetal[4]);
+        } else if (sp.kind === 'flak') {
+          // Flak AA Car (gunmetal deck + radar dish + ammo bins)
+          s.bevelRect(3, 4, w - 6, h - 8, R.gunmetal, {
+            fill: damaged ? R.rust[2] : R.gunmetal[3], hi: R.gunmetal[5], lo: R.gunmetal[1], out: R.black
+          });
+          s.bevelRect(7, 7, 14, h - 14, R.olive, { fill: R.olive[3], hi: R.olive[5], lo: R.olive[1], out: R.black });
+          s.circle(w >> 1, h >> 1, 7, R.asphalt[2]);
+          s.circle(w - 14, h >> 1, 4, R.cyan[4]);
+          s.px(w - 14, h >> 1, R.white);
+        } else if (sp.kind === 'caboose') {
+          // Escort Caboose (observation cupola + troop bay + red tail lamps)
+          s.bevelRect(3, 4, w - 6, h - 8, R.crimson, {
+            fill: damaged ? R.rust[2] : R.crimson[3], hi: R.crimson[5], lo: R.crimson[1], out: R.black
+          });
+          s.bevelRect(16, 7, 26, h - 14, R.gunmetal, { fill: R.gunmetal[3], hi: R.gunmetal[5], lo: R.gunmetal[1], out: R.black });
+          s.rect(20, 10, 18, h - 20, R.cyan[3]);
+          s.rect(4, 7, 3, 4, R.fire[5]); s.rect(4, h - 11, 3, 4, R.fire[5]);
+        } else {
+          // Twin-Cannon Gun Car
+          s.bevelRect(3, 4, w - 6, h - 8, R.gunmetal, {
+            fill: damaged ? R.rust[2] : R.gunmetal[3], hi: R.gunmetal[5], lo: R.gunmetal[1], out: R.black
+          });
+          s.rect(6, 6, w - 12, 2, R.gold[4]);
+          s.rect(6, h - 8, w - 12, 2, R.gold[4]);
+          s.circle(w >> 1, h >> 1, 8, R.asphalt[2]);
+        }
+
+        if (damaged) {
+          s.line(14, 7, 28, h - 7, R.black);
+          s.line(w - 26, 8, w - 12, h - 8, R.black);
+          s.px(20, h >> 1, R.fire[5]);
+          s.px(w - 18, (h >> 1) - 2, R.gold[6]);
+        }
+        s.rivets(6, 6, w - 12, h - 12, 8, R.black, R.gunmetal[6]);
+        s.outline(R.black);
+        return s.toCanvas();
+      };
+
+      const entry = { ok: buildCar('ok'), damaged: buildCar('damaged'), breached: buildCar('breached') };
+      this.sprites.trainCars[sp.kind] = entry;
+    }
+    this.sprites.trainCars.turret = this.sprites.trainCars.twin;
+    this.sprites.trainCars.railgun = this.sprites.trainCars.heavy;
+
+    // 8-angle train car turrets (twin cannon, flak quad, railgun)
     {
-      const s = new PixelSurface(16, 16);
-      s.bevelRect(2, 2, 12, 12, R.ochre, { fill: R.ochre[4], hi: R.ochre[6], lo: R.ochre[1], out: R.ochre[0] });
-      s.circle(8, 8, 3, R.crimson[5]);
-      s.px(7, 7, R.gold[6]);
+      const s = new PixelSurface(22, 16);
+      s.bevelRect(2, 3, 10, 10, R.crimson, { fill: R.crimson[4], hi: R.crimson[6], lo: R.crimson[1], out: R.black });
+      s.rect(12, 4, 9, 3, R.gunmetal[4]); s.rect(12, 4, 9, 1, R.gunmetal[6]);
+      s.rect(12, 9, 9, 3, R.gunmetal[4]); s.rect(12, 9, 9, 1, R.gunmetal[6]);
       s.outline(R.black);
-      this.sprites.subIntact = s.toCanvas();
+      this.strips.trainTurretTwin = this._bakeStripN(s.toCanvas(), 8, 2);
     }
     {
-      const s = new PixelSurface(16, 16);
-      s.bevelRect(2, 2, 12, 12, R.asphalt, { fill: R.asphalt[1], hi: R.asphalt[2], lo: R.asphalt[0], out: R.black });
-      s.line(4, 4, 12, 12, R.rust[4]);
-      s.line(12, 4, 4, 12, R.rust[3]);
-      s.px(8, 8, R.fire[4]);
-      this.sprites.subBroken = s.toCanvas();
+      const s = new PixelSurface(20, 16);
+      s.bevelRect(2, 3, 10, 10, R.ochre, { fill: R.ochre[4], hi: R.ochre[6], lo: R.ochre[1], out: R.black });
+      for (const by of [4, 7, 10]) s.rect(12, by, 7, 2, R.gunmetal[5]);
+      s.outline(R.black);
+      this.strips.trainTurretFlak = this._bakeStripN(s.toCanvas(), 8, 2);
+    }
+    {
+      const s = new PixelSurface(28, 16);
+      s.bevelRect(2, 3, 12, 10, R.gunmetal, { fill: R.gunmetal[3], hi: R.gunmetal[6], lo: R.gunmetal[1], out: R.black });
+      s.rect(14, 5, 13, 2, R.gunmetal[5]);
+      s.rect(14, 9, 13, 2, R.gunmetal[5]);
+      s.rect(14, 7, 12, 2, R.cyan[5]);
+      s.outline(R.black);
+      this.strips.trainTurretRail = this._bakeStripN(s.toCanvas(), 8, 2);
     }
   }
 
@@ -1160,6 +1688,44 @@ class PixelAtlas {
       s.px(2, 13, R.gold[5]); s.px(13, 13, R.gold[5]);
       this.sprites.crateBase = s.toCanvas();
     }
+
+    // v0.5.0 Super Resupply Crate (chunky gold ★ charge crate)
+    {
+      const s = new PixelSurface(16, 16);
+      s.bevelRect(1, 1, 14, 14, R.gold, { fill: R.gold[4], hi: R.gold[6], lo: R.gold[1], out: R.black });
+      s.rect(3, 3, 10, 10, R.crimson[3]);
+      // Crisp pixel star
+      s.rect(7, 4, 2, 8, R.gold[6]);
+      s.rect(4, 7, 8, 2, R.gold[6]);
+      s.px(7, 7, R.white); s.px(8, 7, R.white);
+      this.sprites.superResupply = s.toCanvas();
+    }
+
+    // v0.5.0 Arcing Salvage Scrap Nuggets (3 metallic pixel variants)
+    this.sprites.scrapNugget = [];
+    for (let v = 0; v < 3; v++) {
+      const s = new PixelSurface(12, 12);
+      if (v === 0) {
+        // Metallic gear cog
+        s.circle(6, 6, 4, R.gold[4]);
+        s.rect(5, 1, 2, 10, R.gold[5]);
+        s.rect(1, 5, 10, 2, R.gold[5]);
+        s.circle(6, 6, 2, R.asphalt[1]);
+        s.px(5, 4, R.white);
+      } else if (v === 1) {
+        // Salvage armor plate shard
+        s.poly([[2, 3], [9, 2], [10, 8], [4, 10]], R.gunmetal[4]);
+        s.poly([[3, 4], [8, 3], [9, 7], [5, 8]], R.gold[5]);
+        s.px(4, 4, R.white);
+      } else {
+        // Glowing power cell scrap
+        s.bevelRect(3, 2, 6, 8, R.cyan, { fill: R.cyan[4], hi: R.cyan[6], lo: R.cyan[1], out: R.black });
+        s.rect(4, 4, 4, 4, R.gold[5]);
+        s.px(5, 4, R.white);
+      }
+      s.outline(R.black);
+      this.sprites.scrapNugget.push(s.toCanvas());
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1167,6 +1733,41 @@ class PixelAtlas {
   // ---------------------------------------------------------------------------
   _bakeProjectilesAndVfx() {
     const R = PIXEL_RAMPS;
+
+    // v0.5.0 Blitz Tank Heavy AA Missile (18x10 facing +X, 8-angle strip)
+    {
+      const s = new PixelSurface(18, 10);
+      s.rect(3, 3, 11, 4, R.white);
+      s.rect(3, 5, 11, 2, R.cyan[5]);
+      s.poly([[14, 3], [17, 5], [14, 7]], R.crimson[5]);
+      s.rect(3, 1, 4, 2, R.cyan[4]);
+      s.rect(3, 7, 4, 2, R.cyan[4]);
+      s.rect(1, 4, 2, 2, R.fire[5]);
+      s.outline(R.black);
+      this.strips.aaMissile = this._bakeStripN(s.toCanvas(), 8, 2);
+    }
+
+    // v0.5.0 Valkyrie VTOL Giant Cluster Bomb Canister (16x18) & Bomblet (10x10)
+    {
+      const s = new PixelSurface(16, 18);
+      s.bevelRect(3, 2, 10, 14, R.purple, { fill: R.purple[4], hi: R.purple[6], lo: R.purple[1], out: R.black });
+      s.rect(4, 5, 8, 3, R.gold[5]);
+      s.rect(4, 11, 8, 2, R.gold[5]);
+      s.rect(2, 2, 2, 4, R.gunmetal[5]);
+      s.rect(12, 2, 2, 4, R.gunmetal[5]);
+      s.px(6, 6, R.white);
+      s.outline(R.black);
+      this.sprites.clusterCanister = s.toCanvas();
+    }
+    {
+      const s = new PixelSurface(10, 10);
+      s.circle(5, 5, 3.5, R.fire[4]);
+      s.circle(4, 4, 2, R.gold[5]);
+      s.px(4, 4, R.white);
+      s.outline(R.black);
+      this.sprites.clusterBomblet = s.toCanvas();
+    }
+
 
     // Enemy Red-Haloed Pixel Plasma Orbs (2 pulse frames)
     this.sprites.enemyOrb = [];

@@ -63,6 +63,36 @@ class OutpostRenderer {
     this._hudBars = [];
 
     this._pAnim = new Map();
+    this.missionBakeMs = 0;
+    this._v05HudState = {};
+    this._lastSim = null;
+    this._bindV05HudButtons();
+  }
+
+  _bindV05HudButtons() {
+    if (typeof document === 'undefined') return;
+    const fireToggle = () => {
+      try {
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyR', bubbles: true }));
+      } catch (_) {}
+    };
+    const btn1 = document.getElementById('tankLoadoutBtn');
+    const btn2 = document.getElementById('tankLoadoutChip');
+    if (btn1) btn1.addEventListener('click', (e) => { e.stopPropagation(); fireToggle(); });
+    if (btn2) btn2.addEventListener('click', (e) => { e.stopPropagation(); fireToggle(); });
+
+    const setSpecific = (targetId) => {
+      const sim = this._lastSim;
+      if (!sim) { fireToggle(); return; }
+      const p = sim.players && sim.players[0];
+      if (!p || p.vehicle !== 'tank') return;
+      const cur = p.tankLoadout || 'tank_mortar';
+      if (cur !== targetId) fireToggle();
+    };
+    const pm = document.getElementById('pauseLoadoutMortar');
+    const pa = document.getElementById('pauseLoadoutAa');
+    if (pm) pm.addEventListener('click', (e) => { e.stopPropagation(); setSpecific('tank_mortar'); });
+    if (pa) pa.addEventListener('click', (e) => { e.stopPropagation(); setSpecific('tank_aa'); });
   }
 
   // ===== PRE-BAKED LIGHT SPRITES (ZERO per-frame createRadialGradient) =====
@@ -347,13 +377,26 @@ class OutpostRenderer {
     g.imageSmoothingEnabled = false;
     if (ev.kind === 'debris') {
       const lx = Math.round(ev.x - wx0), ly = Math.round(ev.y - wy0);
-      const r = Math.max(3, Math.round(ev.r || 6));
+      const props = this.atlas.sprites.debrisProps;
+      const vIdx = Math.abs(Math.round((ev.x || 0) * 3 + (ev.y || 0) * 7)) & 3;
+      const spr = props && props[vIdx];
       g.translate(lx, ly);
       g.rotate(ev.angle || 0);
-      g.fillStyle = 'rgba(34, 38, 44, 0.72)';
-      g.fillRect(-r, -Math.round(r * 0.6), r * 2, Math.max(3, Math.round(r * 1.2)));
-      g.fillStyle = 'rgba(68, 72, 78, 0.55)';
-      g.fillRect(-Math.round(r * 0.6), -Math.round(r * 0.3), Math.max(2, Math.round(r * 1.1)), Math.max(2, Math.round(r * 0.6)));
+      if (spr) {
+        const sz = Math.max(10, Math.round((ev.r || 7) * 2.4));
+        g.drawImage(spr, -(sz >> 1), -(sz >> 1), sz, sz);
+      } else {
+        const r = Math.max(3, Math.round(ev.r || 6));
+        g.fillStyle = 'rgba(34, 38, 44, 0.78)';
+        g.fillRect(-r, -Math.round(r * 0.6), r * 2, Math.max(3, Math.round(r * 1.2)));
+      }
+    } else if (ev.kind === 'oil_slick') {
+      const lx = Math.round(ev.x - wx0), ly = Math.round(ev.y - wy0);
+      const spr = this.atlas.sprites.oilSlick;
+      if (spr) {
+        const sz = Math.max(24, Math.round((ev.r || 28) * 1.6));
+        g.drawImage(spr, lx - (sz >> 1), ly - Math.round(sz * 0.38), sz, Math.round(sz * 0.75));
+      }
     } else if (ev.kind === 'tread') {
       const lx = Math.round(ev.x - wx0), ly = Math.round(ev.y - wy0);
       g.translate(lx, ly);
@@ -510,6 +553,9 @@ class OutpostRenderer {
     const boss = sim.enemies.find(e => e.isBoss);
 
     // Snap camera cleanly on mission reset
+    this._lastSim = sim;
+    const mBake = this.atlas.prepareMission(sim.missionIdx);
+    if (mBake > 0) this.missionBakeMs = mBake;
     const camMKey = sim.missionIdx + ':' + (sim.resetId || 0);
     if (camMKey !== this._camInitMissionKey && focus) {
       this._camInitMissionKey = camMKey;
@@ -585,44 +631,9 @@ class OutpostRenderer {
     this._drawScars(wCtx, sim, ox, oy, effW, effH);
     this._drawRubbleEmbers(wCtx, sim, ox, oy, effW, effH);
     this._drawPads(wCtx, sim);
-    if (sim.railBridges && sim.railBridges.length) {
-      for (const rb of sim.railBridges) {
-        if (rb.y + rb.h < oy - 60 || rb.y > oy + effH + 60) continue;
-        wCtx.fillStyle = '#272c36';
-        wCtx.fillRect(rb.x, rb.y, rb.w, rb.h);
-        wCtx.fillStyle = '#64748b';
-        wCtx.fillRect(rb.x, rb.y + 34, rb.w, 6);
-        wCtx.fillRect(rb.x, rb.y + rb.h - 40, rb.w, 6);
-        if (rb.underpassX != null) {
-          wCtx.fillStyle = '#1e293b';
-          wCtx.fillRect(rb.underpassX, rb.y, rb.underpassW || 130, rb.h);
-        }
-      }
-    }
-    if (sim.trains && sim.trains.length) {
-      for (const tr of sim.trains) {
-        if (!tr.active) continue;
-        for (const car of tr.cars) {
-          wCtx.fillStyle = car.hp <= 0 ? '#1f242c' : (car.kind === 'supply' ? '#b45309' : '#475569');
-          wCtx.fillRect(Math.round(car.x - car.w * 0.5), Math.round(car.y - car.h * 0.5), car.w, car.h);
-          if (car.hp > 0) {
-            wCtx.strokeStyle = '#94a3b8';
-            wCtx.lineWidth = 2;
-            wCtx.strokeRect(Math.round(car.x - car.w * 0.5), Math.round(car.y - car.h * 0.5), car.w, car.h);
-          }
-        }
-      }
-    }
-    if (sim.clutter) {
-      for (const c of sim.clutter.casings) {
-        wCtx.fillStyle = '#facc15';
-        wCtx.fillRect(Math.round(c.x - 3), Math.round(c.y - c.z - 5), 6, 10);
-      }
-      for (const cr of sim.clutter.crashes) {
-        wCtx.fillStyle = cr.color || '#f43f5e';
-        wCtx.fillRect(Math.round(cr.x - 10), Math.round(cr.y - cr.z - 8), 20, 16);
-      }
-    }
+    this._drawRailBridges(wCtx, sim, ox, oy, effW, effH);
+    this._drawTrains(wCtx, sim, ox, oy, effW, effH);
+    this._drawClutterCasings(wCtx, sim, ox, oy, effW, effH);
     this._drawMines(wCtx, sim, ox, oy, effW, effH);
     this._drawDriveThroughInteriors(wCtx, sim, ox, oy, effW, effH);
     this._drawStructuresBase(wCtx, sim, ox, oy, effW, effH);
@@ -653,8 +664,12 @@ class OutpostRenderer {
     // Lingering pixel smoke
     this._drawSmoke(wCtx, sim, ox, oy, effW, effH);
 
-    // Projectiles (including airborne mortar shells) & main FX events
+    // Spiraling crashing planes (air layer)
+    this._drawClutterCrashes(wCtx, sim, ox, oy, effW, effH);
+
+    // Projectiles (including airborne mortar shells, cluster bombs, AA missiles), Plasma Beams & main FX events
     this._drawProjectiles(wCtx, sim);
+    this._drawActiveBeams(wCtx, sim);
     this._drawFxEvents(wCtx, sim, false);
     this._drawAdditiveLighting(wCtx, sim, ox, oy, effW, effH);
 
@@ -689,6 +704,7 @@ class OutpostRenderer {
     ctx.restore();
 
     if (this.mmCtx) this._drawMinimap(sim, focusSlot);
+    this._syncV05Hud(sim, focus);
   }
 
   // ===========================================================================
@@ -790,6 +806,41 @@ class OutpostRenderer {
       if (!w.surfSouth) {
         ctx.fillStyle = theme === 'refinery' ? '#b8682c' : '#5ca6c8';
         ctx.fillRect(w.x, w.y + w.h - 6, w.w, 6);
+      }
+
+      // v0.5.0 M1 West-Flank Coastal Ocean Strip + Riveted Concrete/Stone Seawall
+      if (w.isCoast) {
+        const wallX = w.x + w.w - 4;
+        const y0 = Math.max(w.y, Math.floor(oy / 32) * 32);
+        const y1 = Math.min(w.y + w.h, oy + H + 32);
+        ctx.fillStyle = '#5ca6c8';
+        ctx.fillRect(wallX - 14, y0, 14, y1 - y0);
+        ctx.fillStyle = '#c8ecfa';
+        for (let sy = y0; sy < y1; sy += 20) {
+          const shift = ((wf * 4 + (sy >> 3)) & 7);
+          ctx.fillRect(wallX - 10 + (shift & 3), sy, 6, 10);
+          ctx.fillRect(wallX - 18 + shift, sy + 8, 4, 6);
+        }
+        ctx.fillStyle = '#090c11';
+        ctx.fillRect(wallX - 2, y0, 22, y1 - y0);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(wallX, y0, 18, y1 - y0);
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(wallX, y0, 4, y1 - y0);
+        ctx.fillStyle = '#2d3748';
+        ctx.fillRect(wallX + 14, y0, 4, y1 - y0);
+        for (let sy = y0; sy < y1; sy += 32) {
+          ctx.fillStyle = '#1e293b';
+          ctx.fillRect(wallX, sy, 18, 2);
+          if ((sy & 63) === 0) {
+            ctx.fillStyle = '#090c11';
+            ctx.fillRect(wallX + 5, sy + 10, 8, 8);
+            ctx.fillStyle = '#cbd5e1';
+            ctx.fillRect(wallX + 6, sy + 11, 5, 5);
+            ctx.fillStyle = '#facc15';
+            ctx.fillRect(wallX + 7, sy + 12, 2, 2);
+          }
+        }
       }
 
       // Steel girder spine bridges & destructible flank bridges / shallow fords
@@ -1141,27 +1192,57 @@ class OutpostRenderer {
   // ===========================================================================
   _drawPickups(ctx, sim) {
     for (const pk of sim.pickups) {
+      const zOff = pk.z || 0;
+      const bob = zOff > 2 ? 0 : Math.round(Math.sin(sim.time * 5 + (pk.id || 0)) * 2) * 2;
+      const x = Math.round(pk.x);
+      const gy = Math.round(pk.y);
+      const y = Math.round(pk.y - zOff + bob);
+
+      if (this.atlas.sprites.ditherShadow) {
+        const shScale = Math.max(0.45, 1 - zOff / 180);
+        const sw = Math.round((pk.type === 'scrap' ? 20 : 28) * shScale);
+        const sh = Math.round((pk.type === 'scrap' ? 9 : 12) * shScale);
+        ctx.drawImage(this.atlas.sprites.ditherShadow, x - (sw >> 1), gy + 4 - (sh >> 1), sw, sh);
+      }
+
+      if (pk.type === 'scrap') {
+        const arr = this.atlas.sprites.scrapNugget;
+        const spr = arr && arr[(pk.id || 0) % arr.length];
+        if (spr) {
+          const sz = (pk.value || 15) >= 40 ? 28 : 22;
+          ctx.drawImage(spr, x - (sz >> 1), y - (sz >> 1), sz, sz);
+        } else {
+          ctx.fillStyle = '#facc15';
+          ctx.fillRect(x - 6, y - 6, 12, 12);
+        }
+        if (((Math.floor(sim.time * 10) + (pk.id || 0)) & 3) === 0) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(x - 6, y - 8, 4, 4);
+        }
+        continue;
+      }
+
+      if (pk.type === 'super_resupply' && this.atlas.sprites.superResupply) {
+        ctx.drawImage(this.atlas.sprites.superResupply, x - 16, y - 16, 32, 32);
+        if (((Math.floor(sim.time * 8) + (pk.id || 0)) & 3) === 0) {
+          ctx.fillStyle = '#fef08a';
+          ctx.fillRect(x - 10, y - 12, 4, 4);
+        }
+        continue;
+      }
+
       const def = POWERUPS[pk.type];
       if (!def) continue;
-      const bob = Math.round(Math.sin(sim.time * 5 + pk.id) * 2) * 2;
-      const x = Math.round(pk.x), y = Math.round(pk.y + bob);
-
-      // Ground shadow
-      if (this.atlas.sprites.ditherShadow) {
-        ctx.drawImage(this.atlas.sprites.ditherShadow, x - 14, Math.round(pk.y) + 6, 28, 12);
-      }
 
       if (def.isMedal && this.atlas.sprites[pk.type]) {
         const spr = this.atlas.sprites[pk.type];
         const sz = pk.type === 'medal_miclus' ? 36 : 32;
         ctx.drawImage(spr, x - (sz >> 1), y - (sz >> 1), sz, sz);
-        // Periodic pixel glint sparkle
         if (((Math.floor(sim.time * 8) + pk.id) & 3) === 0) {
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(x - 8, y - 10, 4, 4);
         }
       } else {
-        // Military supply crate with color-coded stripe
         if (this.atlas.sprites.crateBase) {
           ctx.drawImage(this.atlas.sprites.crateBase, x - 16, y - 16, 32, 32);
         }
@@ -1170,7 +1251,6 @@ class OutpostRenderer {
         ctx.fillStyle = '#06080c';
         ctx.fillRect(x - 6, y - 6, 12, 12);
         ctx.fillStyle = def.color || '#facc15';
-        // Crisp pixel cross/chevron inside crate
         ctx.fillRect(x - 2, y - 5, 4, 10);
         ctx.fillRect(x - 5, y - 2, 10, 4);
       }
@@ -1256,7 +1336,8 @@ class OutpostRenderer {
       const locked = p.siegeMode === 2;
       ctx.save();
       ctx.translate(x, y);
-      ctx.strokeStyle = locked ? '#fb923c' : '#fde047';
+      const isAa = (p.tankLoadout === 'tank_aa');
+      ctx.strokeStyle = locked ? (isAa ? '#38bdf8' : '#fb923c') : '#fde047';
       ctx.lineWidth = 3;
       ctx.setLineDash(locked ? [10, 6] : [6, 6]);
       ctx.beginPath();
@@ -1323,16 +1404,39 @@ class OutpostRenderer {
       this.atlas.drawStrip32(ctx, hot ? this.atlas.strips.mechTorsoHot : this.atlas.strips.mechTorso, x + rx, y + ry, turAng, 2);
     }
 
-    // 6. Overcharge Shield pixel ring
-    if (p.shield > 0) {
+    // 6. Overcharge Shield & v0.5.0 Salvage Supply Pad Upgrades (Phase Shield, Auto-Turret Pod, A2G Missile Pod)
+    const ups = p.upgrades || {};
+    if (p.shield > 0 || (ups.phase_shield || 0) > 0) {
       ctx.save();
-      ctx.strokeStyle = '#38bdf8';
-      ctx.globalAlpha = 0.55;
-      ctx.lineWidth = 3;
+      const psLv = ups.phase_shield || 0;
+      ctx.strokeStyle = psLv > 0 ? '#67e8f9' : '#38bdf8';
+      ctx.globalAlpha = psLv > 0 ? 0.72 : 0.55;
+      ctx.lineWidth = psLv > 0 ? 3.5 : 3;
+      if (psLv > 0) ctx.setLineDash([12, 5]);
       ctx.beginPath();
-      ctx.arc(x, y, v.radius + 7, 0, Math.PI * 2);
+      ctx.arc(x, y, v.radius + (psLv > 0 ? 10 : 7), 0, Math.PI * 2);
       ctx.stroke();
+      ctx.setLineDash([]);
       ctx.restore();
+    }
+    if ((ups.turret_pod || 0) > 0 && this.atlas.sprites.turretPodOrb) {
+      const cnt = Math.min(2, ups.turret_pod);
+      for (let i = 0; i < cnt; i++) {
+        const a = sim.time * 2.4 + i * Math.PI;
+        const ox = Math.round(x + Math.cos(a) * (v.radius + 16));
+        const oy = Math.round(y + Math.sin(a) * (v.radius + 16));
+        ctx.drawImage(this.atlas.sprites.turretPodOrb, ox - 10, oy - 10, 20, 20);
+      }
+    }
+    if ((ups.missile_pod || 0) > 0 && this.atlas.sprites.missilePodOrb) {
+      const cnt = Math.min(2, ups.missile_pod);
+      const perp = hullAng + Math.PI * 0.5;
+      for (let i = 0; i < cnt; i++) {
+        const side = i === 0 ? 1 : -1;
+        const ox = Math.round(x + Math.cos(perp) * side * (v.radius + 12));
+        const oy = Math.round(y + Math.sin(perp) * side * (v.radius + 12));
+        ctx.drawImage(this.atlas.sprites.missilePodOrb, ox - 10, oy - 10, 20, 20);
+      }
     }
 
     // 7. Invulnerability blink & Mech heat gauge deferred to crisp native-DPR pass
@@ -1361,15 +1465,15 @@ class OutpostRenderer {
     const turAng = e.turretAngle != null ? e.turretAngle : (e.angle != null ? e.angle : Math.PI * 0.5);
     const recoil = e.recoilOffset || 0;
 
-    // Ground drop shadow
-    if (this.atlas.sprites.ditherShadow) {
-      const sw = Math.round(e.radius * 2.2);
-      const sh = Math.round(e.radius * 1.6);
-      const off = e.isAir ? 16 : 6;
+    if (this.atlas.sprites.ditherShadow && e.domain !== 'water') {
+      const sw = Math.round(e.radius * (e.isBoss ? 2.45 : 2.2));
+      const sh = Math.round(e.radius * (e.isBoss ? 1.85 : 1.6));
+      const off = e.isAir ? (e.isBoss ? 24 : 16) : (e.isBoss ? 10 : 6);
       ctx.drawImage(this.atlas.sprites.ditherShadow, Math.round(x + off - sw * 0.5), Math.round(y + off + 2 - sh * 0.5), sw, sh);
     }
 
-    // Draw crisp pixel-art sprite by enemy type
+    let rimSpr = null;
+
     if (e.type === 'jeep') {
       this.atlas.drawStrip32(ctx, this.atlas.strips.enemyJeep, x, y, hullAng, 2);
     } else if (e.type === 'tank') {
@@ -1391,82 +1495,152 @@ class OutpostRenderer {
       this.atlas.drawStrip32(ctx, this.atlas.strips.enemyWalker, x, y, turAng, 2);
     } else if (e.type === 'convoy') {
       this.atlas.drawStrip32(ctx, this.atlas.strips.enemyConvoy, x, y, hullAng, 2);
+    } else if (e.type === 'gunboat_patrol' || e.type === 'gunboat_heavy') {
+      if (!this.atlas.strips.gunboatPatrol) this.atlas._bakeCoastalShips();
+      const isFrig = e.type === 'gunboat_heavy';
+      const bob = Math.round(Math.sin((e.wavePhase || 0) + time * 4) * 2);
+      const wakeArr = this.atlas.sprites.wakeFrames;
+      if (wakeArr && wakeArr.length) {
+        const wf = Math.floor(time * 6 + (e.wavePhase || 0)) % 3;
+        const wake = wakeArr[wf];
+        ctx.save();
+        ctx.translate(x, y + bob);
+        ctx.rotate(hullAng);
+        const wOff = isFrig ? -44 : -26;
+        const wScale = isFrig ? 2.6 : 1.8;
+        const dw = Math.round(wake.width * wScale), dh = Math.round(wake.height * wScale);
+        ctx.globalAlpha = 0.85;
+        ctx.drawImage(wake, Math.round(wOff - dw * 0.5), Math.round(-dh * 0.5), dw, dh);
+        ctx.restore();
+      }
+      const strip = isFrig ? this.atlas.strips.gunboatHeavy : this.atlas.strips.gunboatPatrol;
+      this.atlas.drawStripN(ctx, strip, x, y + bob, hullAng, 2);
+      if (e.hp < e.maxHp * 0.45) {
+        const pf = Math.floor(time * 8) & 3;
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(x - 6 + pf * 2, y - 14 - pf * 3, 8, 8);
+      }
     } else if (e.type === 'miniboss_gunboat') {
       this.atlas.drawStrip32(ctx, this.atlas.strips.mbGunboat, x, y, hullAng, 2);
     } else if (e.type === 'miniboss_crawler') {
       this.atlas.drawStrip32(ctx, this.atlas.strips.mbCrawler, x, y, hullAng, 2);
     } else if (e.type === 'miniboss_twinmech') {
       this.atlas.drawStrip32(ctx, this.atlas.strips.mbTwinMech, x, y, turAng, 2);
-    } else if (e.type === 'boss_harbor') {
-      const spr = this.atlas.sprites.bossHarbor;
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(Math.PI * 0.5); // Face South toward players
-      ctx.drawImage(spr, -spr.width, -spr.height, spr.width * 2, spr.height * 2);
-      ctx.restore();
-      const rf = Math.floor(time * 24) & 3;
-      ctx.drawImage(this.atlas.sprites.heliRotor[rf], x - 52, y - 40, 80, 80);
-      ctx.drawImage(this.atlas.sprites.heliRotor[(rf + 2) & 3], x - 28, y - 40, 80, 80);
-    } else if (e.type === 'boss_goliath') {
-      const spr = this.atlas.sprites.bossGoliath;
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(Math.PI * 0.5);
-      ctx.drawImage(spr, -spr.width, -spr.height, spr.width * 2, spr.height * 2);
-      ctx.restore();
-    } else if (e.type === 'boss_dreadnought') {
-      const spr = this.atlas.sprites.bossDreadnought;
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(Math.PI * 0.5);
-      ctx.drawImage(spr, -spr.width, -spr.height, spr.width * 2, spr.height * 2);
-      ctx.restore();
+    } else if (e.type === 'boss_harbor' || e.type === 'boss_goliath' || e.type === 'boss_dreadnought') {
+      const phIdx = clamp((e.phase || 1) - 1, 0, 2);
+      let phases = null;
+      if (e.type === 'boss_harbor') {
+        if (!this.atlas.sprites.bossHarborPhases) this.atlas._bakeBossHarbor();
+        phases = this.atlas.sprites.bossHarborPhases;
+        rimSpr = this.atlas.sprites.bossHarborRim;
+      } else if (e.type === 'boss_goliath') {
+        if (!this.atlas.sprites.bossGoliathPhases) this.atlas._bakeBossGoliath();
+        phases = this.atlas.sprites.bossGoliathPhases;
+        rimSpr = this.atlas.sprites.bossGoliathRim;
+      } else {
+        if (!this.atlas.sprites.bossDreadnoughtPhases) this.atlas._bakeBossDreadnought();
+        phases = this.atlas.sprites.bossDreadnoughtPhases;
+        rimSpr = this.atlas.sprites.bossDreadnoughtRim;
+      }
+      const spr = phases ? phases[phIdx] : null;
+      if (spr) {
+        const dw = spr.width * 2, dh = spr.height * 2;
+        ctx.drawImage(spr, Math.round(x - dw * 0.5), Math.round(y - dh * 0.5), dw, dh);
+      }
+      if (e.type === 'boss_harbor') {
+        const rf = Math.floor(time * 24) & 3;
+        ctx.drawImage(this.atlas.sprites.heliRotor[rf], x - 86, y - 48, 88, 88);
+        ctx.drawImage(this.atlas.sprites.heliRotor[(rf + 2) & 3], x - 2, y - 48, 88, 88);
+      }
+      if ((e.phase || 1) >= 2) {
+        if ((Math.floor(time * 12) & 1) === 0) {
+          ctx.fillStyle = (e.phase || 1) >= 3 ? '#67e8f9' : '#fb923c';
+          ctx.fillRect(x - 36, y - 10, 6, 4);
+          ctx.fillRect(x + 30, y - 10, 6, 4);
+        }
+      }
+      if ((e.phaseTransitionTimer || 0) > 0) {
+        const pulse = 0.5 + 0.5 * Math.sin(time * 24);
+        ctx.save();
+        ctx.strokeStyle = '#fde047';
+        ctx.globalAlpha = 0.55 + 0.35 * pulse;
+        ctx.lineWidth = 5;
+        ctx.setLineDash([14, 6]);
+        ctx.beginPath();
+        ctx.arc(x, y, e.radius + 14 + Math.round(pulse * 6), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+        this._hudBars.push({ x, y: y - e.radius - 38, badge: 'PHASE ' + (e.phase || 2) + '!', color: '#fde047' });
+      }
     }
 
-    // Subtle throttled hit flash (warm amber tint, never full-hull white blowout on bosses!)
     if (e.hitFlash > 0) {
-      const alpha = (e.isBoss || e.isMiniBoss) ? this._bossHitPulse(e, time) : 0.45;
+      const alpha = (e.isBoss || e.isMiniBoss) ? this._bossHitPulse(e, time) : 0.42;
       if (alpha > 0) {
         ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = (e.isBoss || e.isMiniBoss) ? '#fde047' : '#ffffff';
-        ctx.fillRect(x - e.radius * 0.65, y - e.radius * 0.65, e.radius * 1.3, e.radius * 1.3);
+        ctx.globalAlpha = Math.min(0.85, alpha * 2.1);
+        if (rimSpr) {
+          const dw = rimSpr.width * 2, dh = rimSpr.height * 2;
+          ctx.drawImage(rimSpr, Math.round(x - dw * 0.5), Math.round(y - dh * 0.5), dw, dh);
+        } else {
+          ctx.fillStyle = (e.isBoss || e.isMiniBoss) ? '#fde047' : '#ffffff';
+          ctx.fillRect(x - e.radius * 0.55, y - e.radius * 0.55, e.radius * 1.1, e.radius * 1.1);
+        }
         ctx.restore();
       }
     }
 
-    // Boss & Mini-Boss Destructible Subsystems + Exposed Reactor Vent (x2.5)
     if (e.subsystems && e.subsystems.length) {
       for (const sub of e.subsystems) {
         const sx = Math.round(e.x + sub.ox), sy = Math.round(e.y + sub.oy);
-        const broken = sub.hp <= 0;
-        const spr = broken ? this.atlas.sprites.subBroken : this.atlas.sprites.subIntact;
-        if (spr) ctx.drawImage(spr, sx - 16, sy - 16, 32, 32);
-        if (!broken && sub.hp < sub.maxHp) {
-          this._hudBars.push({ x: sx, y: sy - 20, w: 30, ratio: sub.hp / Math.max(1, sub.maxHp), color: '#fb923c', seg: false });
+        const broken = sub.destroyed || sub.hp <= 0;
+        if (broken) {
+          const sock = this.atlas.sprites.subSocketBroken || this.atlas.sprites.subBroken;
+          if (sock) ctx.drawImage(sock, sx - 18, sy - 18, 36, 36);
+          const sf = Math.floor(time * 7 + sx) & 3;
+          ctx.fillStyle = sf < 2 ? '#334155' : '#1e293b';
+          ctx.fillRect(sx - 4 + (sf & 1) * 3, sy - 8 - sf * 5, 8, 8);
+          if ((sf & 1) === 0) {
+            ctx.fillStyle = '#fb923c';
+            ctx.fillRect(sx - 2, sy - 2, 4, 4);
+          }
+        } else {
+          const damaged = sub.hp < (sub.maxHp || 1) * 0.55;
+          const strip = damaged ? this.atlas.strips.subTurretDamaged : this.atlas.strips.subTurretIntact;
+          const sAng = sub.turretAngle != null ? sub.turretAngle : Math.PI * 0.5;
+          if (strip) {
+            this.atlas.drawStripN(ctx, strip, sx, sy, sAng, 2);
+          } else if (this.atlas.sprites.subIntact) {
+            ctx.drawImage(this.atlas.sprites.subIntact, sx - 18, sy - 18, 36, 36);
+          }
+          if (damaged && ((Math.floor(time * 10 + sx) & 1) === 0)) {
+            ctx.fillStyle = '#fde047';
+            ctx.fillRect(sx - 4, sy - 6, 4, 4);
+          }
+          if (sub.hp < sub.maxHp) {
+            this._hudBars.push({ x: sx, y: sy - 22, w: 32, ratio: sub.hp / Math.max(1, sub.maxHp), color: '#fb923c', seg: false });
+          }
         }
       }
       if (e.ventOpen) {
-        // Pulsing exposed reactor vent core!
         const pulse = (Math.floor(time * 12) & 1);
         ctx.fillStyle = pulse ? '#ffffff' : '#fde047';
-        ctx.fillRect(x - 10, y - 10, 20, 20);
+        ctx.fillRect(x - 14, y - 14, 28, 28);
         ctx.fillStyle = '#f43f5e';
-        ctx.fillRect(x - 6, y - 6, 12, 12);
+        ctx.fillRect(x - 8, y - 8, 16, 16);
         this._hudBars.push({ x, y: y - e.radius - 22, badge: 'VENT x2.5', color: '#fde047' });
       }
     }
 
-    // Stunned (M3 Transformer blackout / EMP) indicator
     if (e.stunTimer > 0) {
       ctx.fillStyle = '#38bdf8';
       ctx.fillRect(x - 12, y - e.radius - 6, 24, 4);
     }
 
-    // Deferred crisp HP bar
-    if (e.hp < e.maxHp || e.isBoss || e.isMiniBoss || e.type === 'convoy') {
-      const bw = e.isBoss ? 110 : (e.isMiniBoss ? 84 : (e.type === 'convoy' ? 56 : 38));
-      const col = e.isBoss ? '#f43f5e' : (e.isMiniBoss ? '#fb923c' : (e.type === 'convoy' ? '#facc15' : '#ef4444'));
+    if (e.hp < e.maxHp || e.isBoss || e.isMiniBoss || e.type === 'convoy' || e.type === 'gunboat_heavy') {
+      const bw = e.isBoss ? 124 : (e.isMiniBoss || e.type === 'gunboat_heavy' ? 86 : (e.type === 'convoy' ? 56 : 38));
+      const col = e.isBoss ? '#f43f5e' : (e.isMiniBoss ? '#fb923c' : (e.type === 'gunboat_heavy' ? '#38bdf8' : (e.type === 'convoy' ? '#facc15' : '#ef4444')));
       this._hudBars.push({ x, y: y - e.radius - 12, w: bw, ratio: e.hp / Math.max(1, e.maxHp), color: col, seg: e.isBoss || e.isMiniBoss });
     }
   }
@@ -1512,9 +1686,40 @@ class OutpostRenderer {
       ctx.fillRect(tx - 2, ty - r, 4, 8);
       ctx.fillRect(tx - 2, ty + r - 8, 4, 8);
     }
+    // v0.5.0 Blitz Tank Siege Loadout Reticle (Orange Crosshair for MORTAR vs Cyan Diamond Brackets for AA MISSILE)
+    for (const p of sim.players) {
+      if (!p.alive || p.vehicle !== 'tank') continue;
+      const isAa = p.tankLoadout === 'tank_aa';
+      if (p.siegeMode > 0 || isAa) {
+        const dist = p.siegeMode === 2 ? 240 : 170;
+        const rx = Math.round(p.x + Math.cos(p.aimAngle || -Math.PI * 0.5) * dist);
+        const ry = Math.round(p.y + Math.sin(p.aimAngle || -Math.PI * 0.5) * dist);
+        ctx.save();
+        ctx.translate(rx, ry);
+        if (isAa) {
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(0, -16); ctx.lineTo(16, 0); ctx.lineTo(0, 16); ctx.lineTo(-16, 0); ctx.closePath();
+          ctx.stroke();
+          ctx.fillStyle = '#bae6fd';
+          ctx.fillRect(-2, -2, 4, 4);
+        } else {
+          ctx.strokeStyle = '#fb923c';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, 14, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(-10, -1, 20, 2);
+          ctx.fillRect(-1, -10, 2, 20);
+        }
+        ctx.restore();
+      }
+    }
   }
 
-  _drawSmoke(ctx, sim, ox, oy, W, H) {
+    _drawSmoke(ctx, sim, ox, oy, W, H) {
     if (!sim.smoke || !sim.smoke.length) return;
     const smokeSpr = this.atlas.fireballs[5];
     for (const sm of sim.smoke) {
@@ -1533,14 +1738,15 @@ class OutpostRenderer {
   // ===========================================================================
   _drawMortarGroundLayer(ctx, sim) {
     for (const pr of sim.projectiles) {
-      if (!(pr.isMortar || pr.kind === 'mortar')) continue;
+      const isCluster = pr.isClusterCanister || pr.kind === 'cluster_canister';
+      if (!(pr.isMortar || pr.kind === 'mortar' || isCluster)) continue;
       const u = clamp(pr.arcT != null ? pr.arcT : (pr.u || 0), 0, 1);
       const peak = Math.max(1, pr.peakH || pr.peakZ || 95);
       const z = pr.z != null ? pr.z : (4 * peak * u * (1 - u));
       const tx = Math.round(pr.targetX != null ? pr.targetX : pr.tx);
       const ty = Math.round(pr.targetY != null ? pr.targetY : pr.ty);
       const sr = Math.round(pr.splashR || pr.blastR || pr.splash || 120);
-      const pCol = PLAYER_COLORS[(pr.ownerSlot || 0) % PLAYER_COLORS.length] || '#fb923c';
+      const pCol = isCluster ? '#c084fc' : (PLAYER_COLORS[(pr.ownerSlot || 0) % PLAYER_COLORS.length] || '#fb923c');
 
       // Layer 1: Ground Target Impact Reticle (pulsing dashed pixel ring + shrinking lock ring + crosshairs)
       ctx.save();
@@ -1625,9 +1831,35 @@ class OutpostRenderer {
         // Player Raiden weapon archetypes (spread / pierce / chain) scaled by weaponLv (1..3)
         const lv = pr.weaponLv || 1;
         const lvScale = lv >= 3 ? 2.4 : (lv === 2 ? 2.15 : 1.9);
-        if (pr.kind === 'siege_shell') {
+        if (pr.isClusterCanister || pr.kind === 'cluster_canister') {
+          const u = clamp(pr.arcT != null ? pr.arcT : 0.5, 0, 1);
+          const z = pr.z != null ? pr.z : (4 * 110 * u * (1 - u));
+          const sc = 1.6 + 0.9 * (z / 110);
+          const spr = this.atlas.sprites.clusterCanister;
+          if (spr) {
+            const dw = Math.round(spr.width * sc), dh = Math.round(spr.height * sc);
+            ctx.drawImage(spr, Math.round(x - dw * 0.5), Math.round(y - z - dh * 0.5), dw, dh);
+          }
+        } else if (pr.kind === 'cluster_bomblet') {
+          const z = pr.z || 0;
+          const spr = this.atlas.sprites.clusterBomblet;
+          if (spr) ctx.drawImage(spr, x - 9, Math.round(y - z - 9), 18, 18);
+        } else if (pr.kind === 'aa_missile') {
+          const bx = -Math.cos(ang), by = -Math.sin(ang);
+          for (let k = 1; k <= 4; k++) {
+            const ps = Math.max(4, 12 - k * 2);
+            ctx.fillStyle = k === 1 ? '#67e8f9' : (k === 2 ? '#e2e8f0' : '#64748b');
+            ctx.fillRect(Math.round(x + bx * k * 9 - ps * 0.5), Math.round(y + by * k * 9 - ps * 0.5), ps, ps);
+          }
+          this.atlas.drawStripN(ctx, this.atlas.strips.aaMissile, x, y, ang, 2.2);
+        } else if (pr.kind === 'siege_shell') {
           this.atlas.drawStrip32(ctx, this.atlas.strips.projSiege, x, y, ang, 2.2);
-        } else if (pr.kind === 'missile' || pr.homing) {
+        } else if (pr.kind === 'missile' || pr.kind === 'hellfire' || pr.homing) {
+          const bx = -Math.cos(ang), by = -Math.sin(ang);
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(Math.round(x + bx * 10) - 2, Math.round(y + by * 10) - 2, 4, 4);
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillRect(Math.round(x + bx * 18) - 2, Math.round(y + by * 18) - 2, 4, 4);
           this.atlas.drawStrip32(ctx, this.atlas.strips.playerMissile, x, y, ang, 2);
         } else if (pr.archetype === 'pierce') {
           this.atlas.drawStrip32(ctx, this.atlas.strips.projPierce, x, y, ang, lvScale);
@@ -1721,6 +1953,48 @@ class OutpostRenderer {
         ctx.globalAlpha = (1 - p) * 0.85;
         ctx.lineWidth = Math.max(2, Math.round(6 * (1 - p)));
         ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      } else if (ev.kind === 'boss_phase') {
+        const r = Math.round((ev.r || 240) * (0.12 + p * 0.92));
+        ctx.save();
+        ctx.strokeStyle = p < 0.4 ? '#fef08a' : '#f43f5e';
+        ctx.globalAlpha = (1 - p) * 0.92;
+        ctx.lineWidth = Math.max(3, Math.round(10 * (1 - p)));
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+        for (let k = 0; k < 12; k++) {
+          const a = (k / 12) * Math.PI * 2 + p * 1.1;
+          const d = r * 0.85;
+          ctx.fillStyle = (k & 1) ? '#fde047' : '#f43f5e';
+          ctx.fillRect(Math.round(x + Math.cos(a) * d) - 3, Math.round(y + Math.sin(a) * d) - 3, 6, 6);
+        }
+        ctx.restore();
+      } else if (ev.kind === 'super_cluster_split') {
+        const r = Math.round((ev.r || 140) * (0.15 + p * 0.85));
+        ctx.save();
+        ctx.strokeStyle = '#c084fc';
+        ctx.globalAlpha = (1 - p) * 0.9;
+        ctx.lineWidth = Math.max(2, Math.round(7 * (1 - p)));
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+        for (let k = 0; k < 10; k++) {
+          const a = (k / 10) * Math.PI * 2;
+          ctx.fillStyle = (k & 1) ? '#ffffff' : '#fb923c';
+          ctx.fillRect(Math.round(x + Math.cos(a) * r) - 3, Math.round(y + Math.sin(a) * r) - 3, 6, 6);
+        }
+        ctx.restore();
+      } else if (ev.kind === 'train_chain') {
+        const fIdx = Math.min(5, Math.floor(p * 6));
+        const fb = this.atlas.fireballs[fIdx];
+        const sz = Math.round((ev.r || 95) * 2.2);
+        if (fb) ctx.drawImage(fb, Math.round(x - sz * 0.5), Math.round(y - sz * 0.5), sz, sz);
+      } else if (ev.kind === 'supply_upgrade') {
+        const r = Math.round(24 + p * 54);
+        ctx.save();
+        ctx.strokeStyle = '#67e8f9';
+        ctx.globalAlpha = (1 - p) * 0.9;
+        ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(x - 10, Math.round(y - 20 - p * 26), 20, 4);
         ctx.restore();
       } else if (ev.kind === 'coolant_vent' || ev.kind === 'paint_det' || ev.kind === 'part_break' || ev.kind === 'siege_toggle' || ev.kind === 'alpha_strike') {
         const r = Math.round(20 + p * 52);
@@ -1840,26 +2114,68 @@ class OutpostRenderer {
     }
     this.lastBossMarkers = bossMarkers;
     if (!targets.length) return;
-    const cx = this.viewW * 0.5, cy = this.viewH * 0.5, pad = 46;
-    // Top-edge (north-pointing) markers must clear the live top-HUD bottom. Arrow tip extends
-    // 16 px from its center along its heading; keep the whole arrow below the HUD + 8 px gap.
-    const topInset = Math.max(pad, this._topHudSafeBottom() + 16 + 8);
+    const pad = 34;
+    const cx = this.viewW * 0.5, cy = this.viewH * 0.5;
+    const topInset = Math.max(pad, this._topHudSafeBottom() + 26);
+    const isTouch = (typeof document !== 'undefined' && document.body && document.body.classList.contains('is-touch'));
+    const bottomInset = isTouch ? 156 : 74;
     const off = targets.filter(t => t.x < ox || t.x > ox + W || t.y < oy || t.y > oy + H).slice(0, 5);
     for (const t of off) {
       const ang = Math.atan2(t.y - (oy + cy), t.x - (ox + cx));
       const rx = cx - pad, ry = cy - pad;
       const cos = Math.cos(ang), sin = Math.sin(ang);
       const k = Math.min(Math.abs(rx / (cos || 0.0001)), Math.abs(ry / (sin || 0.0001)));
-      const ax = cx + cos * k;
-      let ay = cy + sin * k;
+      const ax = clamp(cx + cos * k, pad, this.viewW - pad);
+      let ay = clamp(cy + sin * k, topInset, this.viewH - bottomInset);
       if (sin < -0.2 && ay < topInset) ay = topInset;
-      ctx.save();
-      ctx.translate(ax, ay);
-      ctx.rotate(ang);
-      ctx.fillStyle = t.color; ctx.strokeStyle = '#05080d'; ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(-10, -11); ctx.lineTo(-5, 0); ctx.lineTo(-10, 11); ctx.closePath();
-      ctx.fill(); ctx.stroke();
-      ctx.restore();
+
+      if (t.isBoss || t.isMiniBoss) {
+        ctx.save();
+        ctx.translate(ax, ay);
+        ctx.save();
+        ctx.rotate(ang);
+        ctx.fillStyle = '#f43f5e';
+        ctx.strokeStyle = '#05080d';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(22, 0); ctx.lineTo(-10, -14); ctx.lineTo(-4, 0); ctx.lineTo(-10, 14);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#fde047';
+        ctx.beginPath();
+        ctx.moveTo(13, 0); ctx.lineTo(-3, -6); ctx.lineTo(-3, 6);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+
+        const bx = ax < this.viewW * 0.5 ? 36 : -36;
+        const by = ay < topInset + 22 ? 22 : -22;
+        const pw = 66, ph = 22;
+        ctx.fillStyle = 'rgba(9, 13, 20, 0.92)';
+        ctx.strokeStyle = '#f43f5e';
+        ctx.lineWidth = 2;
+        ctx.fillRect(bx - pw * 0.5, by - ph * 0.5, pw, ph);
+        ctx.strokeRect(bx - pw * 0.5, by - ph * 0.5, pw, ph);
+        ctx.fillStyle = '#fde047';
+        ctx.font = '900 10px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(t.isBoss ? ('BOSS P' + (t.phase || 1)) : 'MINI-BOSS', bx, by - 3);
+        const hpW = pw - 10;
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(bx - hpW * 0.5, by + 4, hpW, 4);
+        ctx.fillStyle = '#f43f5e';
+        ctx.fillRect(bx - hpW * 0.5, by + 4, Math.round(hpW * clamp(t.hpFrac || 0, 0, 1)), 4);
+        ctx.restore();
+      } else {
+        ctx.save();
+        ctx.translate(ax, ay);
+        ctx.rotate(ang);
+        ctx.fillStyle = t.color; ctx.strokeStyle = '#05080d'; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(-10, -11); ctx.lineTo(-5, 0); ctx.lineTo(-10, 11); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
     }
   }
 
@@ -1920,6 +2236,331 @@ class OutpostRenderer {
       ctx.fillStyle = PLAYER_COLORS[p.slot] || p.color;
       ctx.beginPath(); ctx.arc(p.x * sx, p.y * sy, p.slot === focusSlot ? 4.5 : 3.5, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+    }
+  }
+
+  // ===========================================================================
+  // v0.5.0 SET-PIECES: HORIZONTAL RAIL BRIDGES & 6-CAR ARMORED TRAINS
+  // ===========================================================================
+  _drawRailBridges(ctx, sim, ox, oy, W, H) {
+    if (!sim.railBridges || !sim.railBridges.length) return;
+    const t = sim.time || 0;
+    for (const rb of sim.railBridges) {
+      if (rb.y + rb.h < oy - 80 || rb.y > oy + H + 80) continue;
+      const x = Math.round(rb.x), y = Math.round(rb.y), w = Math.round(rb.w), h = Math.round(rb.h);
+      const railY = Math.round(rb.railY != null ? rb.railY : (y + h * 0.5));
+
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(x, y + h, w, 8);
+      ctx.fillStyle = '#242933';
+      ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = '#1b1f27';
+      const xStart = Math.max(x, Math.floor(ox / 16) * 16);
+      const xEnd = Math.min(x + w, ox + W + 16);
+      for (let gx = xStart; gx < xEnd; gx += 16) {
+        ctx.fillRect(gx + 2, y + 10, 6, 4);
+        ctx.fillRect(gx + 8, y + h - 16, 6, 4);
+      }
+
+      if (rb.underpassX != null) {
+        const ux = Math.round(rb.underpassX);
+        const uw = Math.round(rb.underpassW || 130);
+        ctx.fillStyle = this.patterns.asphalt || '#1e293b';
+        ctx.fillRect(ux, y - 6, uw, h + 12);
+        for (let sx = ux; sx < ux + uw; sx += 16) {
+          ctx.fillStyle = ((sx >> 4) & 1) ? '#facc15' : '#0b1017';
+          ctx.fillRect(sx, y - 4, 10, 6);
+          ctx.fillRect(sx, y + h - 2, 10, 6);
+        }
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.45)';
+        const midX = ux + (uw >> 1);
+        ctx.fillRect(midX - 3, y + 12, 6, h - 24);
+      }
+
+      ctx.fillStyle = '#3b2f26';
+      for (let tx = xStart; tx < xEnd; tx += 14) {
+        ctx.fillRect(tx, railY - 22, 6, 44);
+        ctx.fillStyle = '#524236';
+        ctx.fillRect(tx, railY - 22, 2, 44);
+        ctx.fillStyle = '#3b2f26';
+      }
+
+      for (const ry of [railY - 15, railY + 11]) {
+        ctx.fillStyle = '#090c11';
+        ctx.fillRect(x, ry - 1, w, 6);
+        ctx.fillStyle = '#64748b';
+        ctx.fillRect(x, ry, w, 4);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(x, ry, w, 2);
+      }
+
+      for (const gy of [y, y + h - 10]) {
+        ctx.fillStyle = '#090c11';
+        ctx.fillRect(x, gy, w, 10);
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(x, gy + 2, w, 6);
+        ctx.fillStyle = '#94a3b8';
+        for (let rx = xStart; rx < xEnd; rx += 24) {
+          ctx.fillRect(rx, gy + 2, 10, 2);
+        }
+      }
+
+      const warn = (rb.warningTimer || 0) > 0;
+      const blink = (Math.floor(t * 10 + (rb.beaconPhase || 0)) & 1) === 0;
+      for (let bx = Math.max(x + 120, Math.floor(ox / 320) * 320); bx < Math.min(x + w - 80, ox + W + 160); bx += 320) {
+        for (const by of [y - 12, y + h + 4]) {
+          ctx.fillStyle = '#090c11';
+          ctx.fillRect(bx - 6, by, 12, 10);
+          ctx.fillStyle = warn ? (blink ? '#ef4444' : '#facc15') : '#475569';
+          ctx.fillRect(bx - 4, by + 2, 8, 6);
+          if (warn && blink) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(bx - 2, by + 3, 4, 3);
+          }
+        }
+      }
+    }
+  }
+
+  _drawTrains(ctx, sim, ox, oy, W, H) {
+    if (!sim.trains || !sim.trains.length) return;
+    if (!this.atlas._trainBaked) this.atlas._bakeTrainSprites();
+    const carsMap = this.atlas.sprites.trainCars;
+    const t = sim.time || 0;
+
+    for (const tr of sim.trains) {
+      if (!tr.active || !tr.cars) continue;
+      const flip = (tr.dir || 1) < 0;
+
+      ctx.fillStyle = '#1e293b';
+      for (let i = 0; i < tr.cars.length - 1; i++) {
+        const a = tr.cars[i], b = tr.cars[i + 1];
+        if (a.hp <= 0 && b.hp <= 0) continue;
+        const cx = Math.round((a.x + b.x) * 0.5);
+        const cy = Math.round((a.y + b.y) * 0.5);
+        ctx.fillRect(cx - 10, cy - 5, 20, 10);
+      }
+
+      for (const car of tr.cars) {
+        if (car.x + car.w < ox - 80 || car.x - car.w > ox + W + 80) continue;
+        const x = Math.round(car.x), y = Math.round(car.y);
+        const breached = car.hp <= 0 || car.state === 'breached';
+        const damaged = !breached && (car.state === 'damaged' || car.hp < (car.maxHp || 1) * 0.55);
+        const mode = breached ? 'breached' : (damaged ? 'damaged' : 'ok');
+
+        if (!breached) {
+          ctx.fillStyle = 'rgba(0,0,0,0.45)';
+          ctx.fillRect(Math.round(x - car.w * 0.5) + 4, Math.round(y - car.h * 0.5) + 6, car.w, car.h);
+        }
+
+        const entry = (carsMap && (carsMap[car.kind] || carsMap.twin)) || null;
+        const spr = entry && entry[mode];
+        if (spr) {
+          ctx.save();
+          ctx.translate(x, y);
+          if (flip) ctx.scale(-1, 1);
+          ctx.drawImage(spr, -Math.round(car.w * 0.5), -Math.round(car.h * 0.5), car.w, car.h);
+          ctx.restore();
+        } else {
+          ctx.fillStyle = breached ? '#1f242c' : '#475569';
+          ctx.fillRect(Math.round(x - car.w * 0.5), Math.round(y - car.h * 0.5), car.w, car.h);
+        }
+
+        if (!breached) {
+          const tang = car.turretAngle != null ? car.turretAngle : Math.PI * 0.5;
+          if (car.kind === 'twin' || car.kind === 'turret') {
+            this.atlas.drawStripN(ctx, this.atlas.strips.trainTurretTwin, x, y, tang, 2);
+          } else if (car.kind === 'flak') {
+            this.atlas.drawStripN(ctx, this.atlas.strips.trainTurretFlak, x, y, tang, 2);
+          } else if (car.kind === 'heavy' || car.kind === 'railgun') {
+            this.atlas.drawStripN(ctx, this.atlas.strips.trainTurretRail, x, y, tang, 2);
+          } else if (car.kind === 'loco') {
+            const pf = Math.floor(t * 9) & 3;
+            const sx = x + (flip ? -18 : 18);
+            ctx.fillStyle = pf < 2 ? '#94a3b8' : '#475569';
+            ctx.fillRect(sx - 5 - (flip ? -pf * 4 : pf * 4), y - 10 - pf * 3, 10 + pf * 2, 10);
+          } else if (car.kind === 'supply') {
+            if ((Math.floor(t * 8) & 1) === 0) {
+              ctx.fillStyle = '#fde047';
+              ctx.fillRect(x - 6, y - 6, 12, 12);
+            }
+          }
+
+          if (car.hp < car.maxHp) {
+            this._hudBars.push({
+              x, y: y - Math.round(car.h * 0.5) - 10, w: 68,
+              ratio: car.hp / Math.max(1, car.maxHp),
+              color: car.kind === 'supply' ? '#facc15' : '#f43f5e',
+              seg: false
+            });
+          }
+        }
+      }
+    }
+  }
+
+  _drawActiveBeams(ctx, sim) {
+    if (!sim.activeBeams || !sim.activeBeams.length) return;
+    const t = sim.time || 0;
+    for (const bm of sim.activeBeams) {
+      const len = bm.length || 900;
+      const w = bm.width || 56;
+      const frac = clamp((bm.rem != null && bm.dur) ? (bm.rem / bm.dur) : 1, 0, 1);
+      const pulse = 0.88 + 0.16 * Math.sin(t * 36);
+      const effW = Math.max(12, Math.round(w * pulse * (frac < 0.15 ? frac / 0.15 : 1)));
+
+      ctx.save();
+      ctx.translate(Math.round(bm.x), Math.round(bm.y));
+      ctx.rotate(bm.angle || -Math.PI * 0.5);
+
+      ctx.globalAlpha = 0.42;
+      ctx.fillStyle = '#0ea5e9';
+      ctx.fillRect(16, -(effW >> 1) - 6, len - 16, effW + 12);
+
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(18, -(effW >> 1), len - 18, effW);
+
+      const coreW = Math.max(6, Math.round(effW * 0.48));
+      ctx.globalAlpha = 1.0;
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillRect(20, -(coreW >> 1), len - 20, coreW);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(20, -(coreW >> 2), len - 20, Math.max(4, coreW >> 1));
+
+      ctx.fillStyle = '#fde047';
+      const shift = Math.floor(t * 40) % 48;
+      for (let bx = 36 + shift; bx < len - 24; bx += 48) {
+        const side = ((bx >> 4) & 1) ? 1 : -1;
+        ctx.fillRect(bx, side * ((effW >> 1) - 2), 14, 4);
+        ctx.fillRect(bx + 10, side * ((effW >> 1) + 4), 8, 4);
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(10, -(effW >> 1) - 4, 16, effW + 8);
+      ctx.fillStyle = '#67e8f9';
+      ctx.fillRect(4, -(effW >> 1) - 8, 12, effW + 16);
+      ctx.restore();
+    }
+  }
+
+  _drawClutterCasings(ctx, sim, ox, oy, W, H) {
+    if (!sim.clutter || !sim.clutter.casings || !sim.clutter.casings.length) return;
+    const frames = this.atlas.sprites.casingFrames;
+    for (const c of sim.clutter.casings) {
+      if (c.x < ox - 30 || c.x > ox + W + 30 || c.y < oy - 30 || c.y > oy + H + 30) continue;
+      const x = Math.round(c.x), gy = Math.round(c.y);
+      const y = Math.round(c.y - (c.z || 0));
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+      ctx.fillRect(x - 4, gy - 2, 8, 4);
+      if (frames && frames.length) {
+        const fIdx = Math.abs(Math.floor((c.angle || 0) * 2.5)) & 3;
+        ctx.drawImage(frames[fIdx], x - 6, y - 8, 12, 15);
+      } else {
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(x - 3, y - 5, 6, 10);
+      }
+    }
+  }
+
+  _drawClutterCrashes(ctx, sim, ox, oy, W, H) {
+    if (!sim.clutter || !sim.clutter.crashes || !sim.clutter.crashes.length) return;
+    for (const cr of sim.clutter.crashes) {
+      if (cr.x < ox - 60 || cr.x > ox + W + 60 || cr.y < oy - 60 || cr.y > oy + H + 60) continue;
+      const x = Math.round(cr.x), gy = Math.round(cr.y);
+      const z = cr.z || 0;
+      const y = Math.round(cr.y - z);
+      const ang = cr.angle || 0;
+
+      if (this.atlas.sprites.ditherShadow) {
+        const sw = Math.max(16, Math.round(38 * Math.max(0.4, 1 - z / 120)));
+        ctx.drawImage(this.atlas.sprites.ditherShadow, x - (sw >> 1), gy - 8, sw, 16);
+      }
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(Math.round(x - Math.cos(ang) * 14) - 5, Math.round(y - Math.sin(ang) * 14) - 5, 10, 10);
+      ctx.fillStyle = '#f97316';
+      ctx.fillRect(Math.round(x - Math.cos(ang) * 8) - 4, Math.round(y - Math.sin(ang) * 8) - 4, 8, 8);
+
+      const sc = Math.max(1.0, 1.8 * (0.65 + 0.35 * clamp(z / 80, 0, 1)));
+      if (this.atlas.strips.enemyGunship) {
+        this.atlas.drawStrip32(ctx, this.atlas.strips.enemyGunship, x, y, ang, sc);
+      } else {
+        ctx.fillStyle = cr.color || '#f43f5e';
+        ctx.fillRect(x - 10, y - 8, 20, 16);
+      }
+      const wx = Math.round(x + Math.cos(ang * 2.1) * 16);
+      const wy = Math.round(y + Math.sin(ang * 2.1) * 12);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(wx - 4, wy - 2, 8, 4);
+    }
+  }
+
+  _syncV05Hud(sim, focus) {
+    if (typeof document === 'undefined' || !focus) return;
+    const st = this._v05HudState;
+    const charges = clamp(focus.specialCharges != null ? focus.specialCharges : 1, 0, 3);
+    const maxC = focus.maxSpecialCharges || 3;
+    const specReady = focus.specialCd <= 0 || charges > 0;
+
+    const pipKey = charges + ':' + maxC + ':' + (specReady ? 1 : 0);
+    if (st.pipKey !== pipKey) {
+      st.pipKey = pipKey;
+      const wrap = document.getElementById('specPillWrap');
+      if (wrap) wrap.classList.toggle('ready', specReady);
+      for (const id of ['specPips', 'tSpecPips']) {
+        const el = document.getElementById(id);
+        if (!el) continue;
+        const kids = el.children;
+        for (let i = 0; i < kids.length; i++) {
+          kids[i].classList.toggle('filled', i < charges);
+        }
+      }
+    }
+
+    const isTank = focus.vehicle === 'tank';
+    const loadout = focus.tankLoadout || 'tank_mortar';
+    const isAa = loadout === 'tank_aa';
+    const loKey = (isTank ? '1' : '0') + ':' + loadout;
+    if (st.loKey !== loKey) {
+      st.loKey = loKey;
+      const btn = document.getElementById('tankLoadoutBtn');
+      if (btn) {
+        btn.style.display = isTank ? 'inline-block' : 'none';
+        btn.classList.toggle('mode-aa', isAa);
+        btn.textContent = isAa ? 'R: AA MISSILE [AIR]' : 'R: MORTAR [GND]';
+      }
+      const chip = document.getElementById('tankLoadoutChip');
+      if (chip) {
+        chip.classList.toggle('active', isTank);
+        chip.classList.toggle('mode-aa', isAa);
+        chip.textContent = isAa ? 'AA [AIR]' : 'MORTAR [GND]';
+      }
+      const pWrap = document.getElementById('pauseTankLoadoutWrap');
+      if (pWrap) pWrap.classList.toggle('active', isTank);
+      const pm = document.getElementById('pauseLoadoutMortar');
+      const pa = document.getElementById('pauseLoadoutAa');
+      if (pm) pm.classList.toggle('active', !isAa);
+      if (pa) pa.classList.toggle('active', isAa);
+    }
+
+    const scrap = Math.floor(focus.scrap || 0);
+    const ups = focus.upgrades || {};
+    const ps = ups.phase_shield || 0;
+    const tp = ups.turret_pod || 0;
+    const mp = ups.missile_pod || 0;
+    const scKey = scrap + ':' + ps + ':' + tp + ':' + mp;
+    if (st.scKey !== scKey) {
+      st.scKey = scKey;
+      const scEl = document.getElementById('hudScrap');
+      if (scEl) scEl.textContent = '⚙ SCRAP ' + scrap;
+      const upEl = document.getElementById('hudUpgrades');
+      if (upEl) {
+        let h = '';
+        if (ps > 0) h += '<span class="up-pip" style="border-color:#38bdf8;color:#38bdf8">SHD ' + ps + '</span>';
+        if (tp > 0) h += '<span class="up-pip" style="border-color:#fbbf24;color:#fbbf24">TUR ' + tp + '</span>';
+        if (mp > 0) h += '<span class="up-pip" style="border-color:#f97316;color:#f97316">A2G ' + mp + '</span>';
+        upEl.innerHTML = h;
+      }
     }
   }
 }

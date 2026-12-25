@@ -84,7 +84,8 @@ class OutpostRenderer {
     const setSpecific = (targetId) => {
       const sim = this._lastSim;
       if (!sim) { fireToggle(); return; }
-      const p = sim.players && sim.players[0];
+      const fs = this._focusSlot || 0;
+      const p = sim.players && (sim.players.find(pl => pl.slot === fs) || sim.players[fs] || sim.players[0]);
       if (!p || p.vehicle !== 'tank') return;
       const cur = p.tankLoadout || 'tank_mortar';
       if (cur !== targetId) fireToggle();
@@ -232,6 +233,138 @@ class OutpostRenderer {
     }
     this._hudSafeCache = { t: now, v: b, h: this.viewH, w: this.viewW };
     return b;
+  }
+
+  _visibleRect(sel) {
+    if (typeof document === 'undefined') return null;
+    const el = document.querySelector(sel);
+    if (!el) return null;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return null;
+    const layer = el.closest('#touchLayer');
+    if (layer && !layer.classList.contains('active')) return null;
+    const rc = el.getBoundingClientRect();
+    return rc.width > 0 && rc.height > 0 ? rc : null;
+  }
+
+  _placeSouthMarker(ax, halfW, halfH, isTouch, sim, focusSlot) {
+    const H = this.viewH, W = this.viewW;
+    let x = ax;
+    let y = H - 36;
+    const overlapsX = (rc, xx) => rc && (xx + halfW + 4 > rc.left) && (xx - halfW - 4 < rc.right);
+    const controls = [];
+    if (!isTouch) {
+      const hb = this._visibleRect('.hud-bottom');
+      if (hb && hb.top > H * 0.5) y = Math.min(y, hb.top - halfH - 6);
+    } else {
+      for (const s of ['#moveStick', '#aimStick', '#tSwapBtn', '#tBoostBtn', '#tSpecialBtn']) {
+        const rc = this._visibleRect(s);
+        if (rc && rc.top > H * 0.35) controls.push(rc);
+      }
+    }
+    // Focus player screen box (marker must never cover the player's own vehicle)
+    let pb = null;
+    const fp = sim && sim.players ? (sim.players.find(pl => pl.slot === focusSlot) || sim.players[0]) : null;
+    if (fp) {
+      const ps = this.worldToScreen(fp.x, fp.y);
+      const pr = 34 * (this.camZoom || 1) + 6;
+      pb = { left: ps.x - pr, right: ps.x + pr, top: ps.y - pr, bottom: ps.y + pr };
+    }
+    const hitsControl = (xx, yy) => controls.some(rc => overlapsX(rc, xx) && (yy + halfH + 2 > rc.top) && (yy - halfH - 2 < rc.bottom));
+    const hitsPlayer = (xx, yy) => pb && overlapsX(pb, xx) && (yy + halfH + 2 > pb.top) && (yy - halfH - 2 < pb.bottom);
+    const fits = (xx, yy) => xx - halfW >= 4 && xx + halfW <= W - 4 && yy + halfH <= H - 2 && !hitsControl(xx, yy) && !hitsPlayer(xx, yy);
+    if (fits(x, y)) return { x, y };
+    // 1) Prefer dropping lower toward the bottom edge (below the player) in the same column
+    for (let yy = y + 6; yy + halfH <= H - 2; yy += 6) if (fits(x, yy)) return { x, y: yy };
+    if (fits(x, H - 2 - halfH)) return { x, y: H - 2 - halfH };
+    // 2) Slide horizontally along the bottom strip into open space beside the player / controls
+    const yLow = Math.max(y, H - 2 - halfH);
+    for (let d = 12; d <= W * 0.5; d += 12) {
+      for (const xx of [x - d, x + d]) {
+        if (fits(xx, y)) return { x: xx, y };
+        if (fits(xx, yLow)) return { x: xx, y: yLow };
+      }
+    }
+    // 3) Portrait: the gap between the sticks is too narrow for the marker, and the player sits low.
+    //    Park the marker just above a side stick, slid to that side, clear of the player and buttons.
+    const sideYs = [];
+    for (const rc of controls) sideYs.push(rc.top - halfH - 6);
+    sideYs.sort((a, b) => b - a);
+    for (const yy of sideYs) {
+      if (yy < H * 0.45) continue;
+      for (let d = 0; d <= W * 0.5; d += 8) {
+        for (const xx of [x - d, x + d]) {
+          if (fits(xx, yy)) return { x: xx, y: yy };
+        }
+      }
+    }
+    // 4) Lift above the overlapped control(s) if that clears the player
+    let top = H;
+    for (const rc of controls) if (overlapsX(rc, x)) top = Math.min(top, rc.top);
+    const yUp = top - halfH - 6;
+    if (yUp < y && !hitsPlayer(x, yUp)) return { x, y: yUp };
+    return { x, y };
+  }
+
+  _isPhoneViewport(W, H) {
+    return H <= 500 || (W <= 480 && H > 500);
+  }
+
+  // World-px distance from boss center to the top of its drawn sprite (+ floating HP bar allowance)
+  _bossTopExtentWorld(boss) {
+    if (!this._bossTopCache) this._bossTopCache = {};
+    const key = boss.type || 'boss';
+    if (this._bossTopCache[key] != null) return this._bossTopCache[key];
+    const k = { boss_harbor: 'bossHarborPhases', boss_goliath: 'bossGoliathPhases', boss_dreadnought: 'bossDreadnoughtPhases' }[key];
+    const spr = k && this.atlas.sprites[k] ? this.atlas.sprites[k][0] : null;
+    let top = (boss.radius || 60) + 10;
+    if (spr) {
+      top = spr.height; // drawn at 2x, upright: half drawn height = spr.height world px
+      if (key === 'boss_harbor') top += 6; // rotor discs
+    }
+    this._bossTopCache[key] = top;
+    return top;
+  }
+
+  _bottomControlsTop(H) {
+    // Highest top edge of bottom touch controls / desktop ability pills
+    let top = H;
+    if (typeof document === 'undefined') return top;
+    for (const sel of ['#moveStick', '#aimStick', '#tBoostBtn', '#tSpecialBtn', '#tSwapBtn', '.hud-bottom']) {
+      const el = document.querySelector(sel);
+      if (!el) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      const par = el.closest('#touchLayer');
+      if (par && !par.classList.contains('active')) continue;
+      const rc = el.getBoundingClientRect();
+      if (rc.height > 0 && rc.top > H * 0.45) top = Math.min(top, rc.top);
+    }
+    return top;
+  }
+
+  // Returns extra world-px to add to gy (positive = camera further north = player lower on screen)
+  _phoneBossAnchorShift(boss, focus, W, H, z, gy) {
+    const hudB = this._topHudSafeBottom();
+    const zz = Math.max(0.3, z);
+    const defaultPy = (focus.y - gy) * zz + H * 0.5;
+    const bossTopWorld = this._bossTopExtentWorld(boss) + 16 / zz; // + floating HP bar
+    const sep = 420;
+    const needPy = hudB + 16 + (sep + bossTopWorld) * zz;
+    const portrait = W <= 480 && H > 500;
+    const controlsTop = this._bottomControlsTop(H);
+    const playerHalf = 30 * zz;
+    // Landscape: sticks/buttons sit at the sides/right, so allow the player into the lower band
+    // but keep the sprite above the very bottom edge. Portrait: stay above the stick tops.
+    // Bottom touch controls sit at the sides (landscape) or leave the center column open between
+    // the sticks (portrait), so the centered player may sit low; keep its sprite above the bottom edge.
+    const touch = typeof document !== 'undefined' && document.body && document.body.classList.contains('is-touch');
+    // Desktop ability pills sit in the bottom center, so keep the player above them.
+    // Touch sticks/buttons sit at the sides (or leave the portrait center gap open).
+    const maxPy = touch ? (H - playerHalf - 12) : (controlsTop - playerHalf - 10);
+    const wantPy = Math.min(Math.max(defaultPy, needPy), Math.max(defaultPy, maxPy));
+    if (wantPy <= defaultPy + 0.5) return 0;
+    return (wantPy - defaultPy) / zz;
   }
 
   _shortBossFrame(boss, focus, H, z) {
@@ -549,6 +682,7 @@ class OutpostRenderer {
 
     const ctx = this.ctx;
     const W = this.viewW, H = this.viewH;
+    this._focusSlot = focusSlot;
     const focus = sim.players.find(p => p.slot === focusSlot) || sim.players[0];
     const boss = sim.enemies.find(e => e.isBoss);
 
@@ -588,6 +722,12 @@ class OutpostRenderer {
 
       let gx = this.camFocusX + this.camLeadX;
       let gy = focus.y - Math.min(90, effH * 0.1) + velLeadY * 0.35;
+      // v0.5.0 QA P1-1: on phone viewports during boss fights, anchor the player low inside the
+      // unobstructed band below the (compacted) live top HUD so bosses up to ~420px north stay
+      // visible below the HUD. Zoom is untouched (still baseZoom * BOSS_CAM_ZOOM_MULT).
+      if (boss && this._isPhoneViewport(W, H)) {
+        gy -= this._phoneBossAnchorShift(boss, focus, W, H, z, gy);
+      }
       const aliveMates = sim.players.filter(p => p.alive && p.slot !== focus.slot);
       if (aliveMates.length) {
         const cx = aliveMates.reduce((a, p) => a + p.x, focus.x) / (aliveMates.length + 1);
@@ -2125,9 +2265,20 @@ class OutpostRenderer {
       const rx = cx - pad, ry = cy - pad;
       const cos = Math.cos(ang), sin = Math.sin(ang);
       const k = Math.min(Math.abs(rx / (cos || 0.0001)), Math.abs(ry / (sin || 0.0001)));
-      const ax = clamp(cx + cos * k, pad, this.viewW - pad);
+      let ax = clamp(cx + cos * k, pad, this.viewW - pad);
       let ay = clamp(cy + sin * k, topInset, this.viewH - bottomInset);
       if (sin < -0.2 && ay < topInset) ay = topInset;
+      // v0.5.0 QA P1-2 / P2-1: south-pointing markers go to the bottom strip instead of a flat
+      // 156px touch inset (which parked them on the player on short screens). On touch screens the
+      // marker sits ~36px above the bottom between the sticks, and is lifted above a stick/button
+      // only when its own X span overlaps that control. Desktop keeps it above the ability pills.
+      if (sin > 0.2) {
+        const isBossMark = !!(t.isBoss || t.isMiniBoss);
+        const halfH = isBossMark ? 30 : 16;
+        const halfW = isBossMark ? 72 : 18;
+        const placed = this._placeSouthMarker(ax, halfW, halfH, isTouch, sim, focusSlot);
+        ax = placed.x; ay = placed.y;
+      }
 
       if (t.isBoss || t.isMiniBoss) {
         ctx.save();

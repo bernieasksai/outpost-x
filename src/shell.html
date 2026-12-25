@@ -584,6 +584,55 @@
     .mini-btn { min-width: 44px; min-height: 42px; padding: 4px 6px; font-size: 12px; }
     .hud-bottom { display: none; }
   }
+  /* ===== v0.5.0 QA P1-1: COMPACT PHONE HUD (Pixel landscape 915x412 & Pixel portrait 412x915) =====
+     Frees vertical playfield below the top HUD so bosses 200-420px north of the player stay visible
+     under the player-centered 0.85x boss camera. Layout is rearranged (side-by-side bars, one-line
+     salvage row, inline mission/boss rows) while keeping eyesight-friendly font sizes. */
+  @media (max-height: 500px), (max-width: 480px) and (min-height: 501px) {
+    .hud-left { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 8px; align-items: center; }
+    .hud-left > .hud-veh-row, .hud-left > .salvage-row, .hud-left > .mods-row { grid-column: 1 / -1; }
+    .hud-left > .bar-wrap { margin-top: 3px; min-width: 0; }
+    .hud-left .bar-label { font-size: 12px; margin-bottom: 1px; }
+    .hud-left .bar-label span:last-child { display: none; }
+    .salvage-row { flex-wrap: wrap; margin-top: 3px; padding-top: 2px; gap: 3px 5px; }
+    .hud-left { overflow: hidden; }
+    .salvage-ups { flex-wrap: nowrap; gap: 3px; }
+    .up-pip { padding: 1px 3px; }
+    .tank-loadout-chip { padding: 1px 4px; white-space: nowrap; }
+    .hud-center .score-line { display: none; }
+    .hud-center > .bar-wrap { display: none; }
+    #bossBarWrap { margin-top: 3px; padding-top: 3px; }
+  }
+  /* Pixel landscape: mission + objective on one line, minimap beside the HUD buttons */
+  @media (max-height: 500px) {
+    .hud-box { padding: 4px 8px; }
+    .hud-left-col { min-width: 250px; max-width: 290px; }
+    .hud-center { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; column-gap: 10px; padding: 4px 8px; }
+    .hud-center .obj-line { margin-top: 0; max-width: 100%; }
+    #bossBarWrap { flex: 1 1 100%; }
+    .hud-right { flex-direction: row; align-items: flex-start; gap: 6px; }
+    .hud-btns { display: grid; grid-template-columns: auto auto; gap: 4px; }
+    #minimap { width: 40px; height: 84px; max-height: 84px; }
+  }
+  /* Pixel portrait: left status compact, right buttons in one row, center card as a slim strip */
+  @media (max-width: 480px) and (min-height: 501px) {
+    .hud-left-col { flex: 1 1 0; }
+    .hud-right { flex: 0 0 auto; }
+    .hud-btns { display: grid; grid-template-columns: auto auto; gap: 4px; max-width: none; }
+    .mini-btn { min-width: 46px; min-height: 40px; }
+    #minimap { width: 50px; height: 92px; max-height: 92px; }
+    .hud-center {
+      order: 3; flex: 1 1 100%; padding: 4px 9px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: center; column-gap: 10px;
+    }
+    .hud-center .obj-line { margin-top: 0; max-width: 48%; }
+    #bossBarWrap { flex: 1 1 46%; min-width: 140px; margin-top: 0; padding-top: 0; border-top: none; display: none; }
+    #bossBarWrap.active { display: flex; align-items: center; gap: 6px; }
+    #bossBarWrap .bar-label { margin-bottom: 0; white-space: nowrap; font-size: 12px; }
+    #bossBarWrap .bar-label span:first-child { display: none; }
+    #bossBarWrap .boss-track { flex: 1 1 auto; height: 14px; }
+  }
+
   @media (max-width: 480px) {
     .veh-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
     .veh-card { min-width: 0; overflow: hidden; padding: 7px; }

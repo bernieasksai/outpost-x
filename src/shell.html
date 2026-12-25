@@ -342,6 +342,18 @@
   .veh-grid {
     display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 6px;
   }
+  /* Mission-clear vehicle picker: wider card + shrinkable columns so Titan Mech never clips at Large/XL */
+  #clearOverlay .card.clear-card { width: min(1180px, 100%); }
+  #clearVehGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #clearVehGrid .veh-card { min-width: 0; }
+  #clearVehGrid .veh-head { flex-wrap: wrap; }
+  @media (max-width: 760px) and (min-height: 501px) {
+    #clearVehGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-height: 500px) {
+    #clearVehGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    #clearVehGrid .veh-preview-row { flex-direction: row; align-items: center; }
+  }
   .veh-card {
     background: #151e2b; border: 2px solid #334155; border-radius: 10px;
     padding: clamp(7px, calc(7px * var(--ui)), 12px); cursor: pointer; text-align: left; color: var(--text);
@@ -617,7 +629,7 @@
 
 <!-- MISSION CLEAR OVERLAY -->
 <div class="overlay" id="clearOverlay">
-  <div class="card" style="max-width:760px; text-align:center;">
+  <div class="card clear-card" style="max-width:1180px; text-align:center;">
     <div class="card-header">
       <h2 id="clearTitle" style="margin:0 0 4px; font-size:clamp(22px, calc(26px * var(--ui)), 40px); color:var(--green)">MISSION CLEAR!</h2>
       <div id="clearStats" style="font-size:clamp(14px, calc(14px * var(--ui)), 21px); font-weight:800; color:var(--gold); margin-bottom:6px;"></div>

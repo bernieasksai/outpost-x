@@ -342,6 +342,18 @@
   .veh-grid {
     display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 6px;
   }
+  /* Mission-clear vehicle picker: wider card + shrinkable columns so Titan Mech never clips at Large/XL */
+  #clearOverlay .card.clear-card { width: min(1180px, 100%); }
+  #clearVehGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #clearVehGrid .veh-card { min-width: 0; }
+  #clearVehGrid .veh-head { flex-wrap: wrap; }
+  @media (max-width: 760px) and (min-height: 501px) {
+    #clearVehGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-height: 500px) {
+    #clearVehGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    #clearVehGrid .veh-preview-row { flex-direction: row; align-items: center; }
+  }
   .veh-card {
     background: #151e2b; border: 2px solid #334155; border-radius: 10px;
     padding: clamp(7px, calc(7px * var(--ui)), 12px); cursor: pointer; text-align: left; color: var(--text);
@@ -617,7 +629,7 @@
 
 <!-- MISSION CLEAR OVERLAY -->
 <div class="overlay" id="clearOverlay">
-  <div class="card" style="max-width:760px; text-align:center;">
+  <div class="card clear-card" style="max-width:1180px; text-align:center;">
     <div class="card-header">
       <h2 id="clearTitle" style="margin:0 0 4px; font-size:clamp(22px, calc(26px * var(--ui)), 40px); color:var(--green)">MISSION CLEAR!</h2>
       <div id="clearStats" style="font-size:clamp(14px, calc(14px * var(--ui)), 21px); font-weight:800; color:var(--gold); margin-bottom:6px;"></div>
@@ -703,14 +715,14 @@
   </div>
 </div>
 
-<div class="version-tag" id="versionTag">v0.3.0 BUILD d0c91684</div>
+<div class="version-tag" id="versionTag">v0.3.0 BUILD f70bb643</div>
 
 <script>
 // ===== config.js =====
 'use strict';
 
 const GAME_VERSION = '0.4.0';
-const BUILD_ID = 'd0c91684';
+const BUILD_ID = 'f70bb643';
 const NET_PROTOCOL_VER = 4;
 
 // Active mission battlefield dimensions (updated dynamically per mission in OutpostSim)
@@ -6602,6 +6614,67 @@ class OutpostRenderer {
     return touchActive ? Math.min(82, H * 0.20) : 24;
   }
 
+  // World-space extents of the drawn boss sprite (final bosses are baked facing +X and drawn
+  // rotated +90deg at 2x, so the sprite's local X axis becomes screen Y). Cached per boss type.
+  _bossSpriteExtents(boss) {
+    if (!this._bossExtentCache) this._bossExtentCache = {};
+    const key = boss.type || 'boss';
+    if (this._bossExtentCache[key]) return this._bossExtentCache[key];
+    const sprKey = { boss_harbor: 'bossHarbor', boss_goliath: 'bossGoliath', boss_dreadnought: 'bossDreadnought' }[key];
+    const spr = sprKey && this.atlas && this.atlas.sprites ? this.atlas.sprites[sprKey] : null;
+    const r = boss.radius || 55;
+    let ext = { top: r + 16, bottom: r + 16, halfW: r + 16 };
+    if (spr) {
+      try {
+        const c = document.createElement('canvas');
+        c.width = spr.width; c.height = spr.height;
+        const g = c.getContext('2d', { willReadFrequently: true });
+        g.drawImage(spr, 0, 0);
+        const d = g.getImageData(0, 0, spr.width, spr.height).data;
+        let minx = spr.width, miny = spr.height, maxx = -1, maxy = -1;
+        for (let y = 0; y < spr.height; y++) {
+          for (let x = 0; x < spr.width; x++) {
+            if (d[(y * spr.width + x) * 4 + 3] > 24) {
+              if (x < minx) minx = x; if (x > maxx) maxx = x;
+              if (y < miny) miny = y; if (y > maxy) maxy = y;
+            }
+          }
+        }
+        if (maxx >= 0) {
+          // local (lx, ly) in [-w..w] x [-h..h]; rotated +90deg -> (-ly, lx)
+          const lx0 = 2 * minx - spr.width, lx1 = 2 * (maxx + 1) - spr.width;
+          const ly0 = 2 * miny - spr.height, ly1 = 2 * (maxy + 1) - spr.height;
+          ext = {
+            top: Math.max(0, -lx0) + 14,      // + room for the floating boss HP bar
+            bottom: Math.max(0, lx1),
+            halfW: Math.max(Math.abs(-ly1), Math.abs(-ly0)),
+          };
+          if (key === 'boss_harbor') ext.top = Math.max(ext.top, 40 + 14); // rotor discs
+        }
+      } catch (err) { /* fall back to radius-based extents */ }
+    }
+    this._bossExtentCache[key] = ext;
+    return ext;
+  }
+
+  // HUD-aware boss framing for EVERY viewport height: keep the boss sprite top below the live
+  // rendered top-HUD bottom (+ padding) while keeping the focus player above the bottom safe band.
+  _bossHudFrame(boss, focus, H, z) {
+    const ext = this._bossSpriteExtents(boss);
+    const hudB = this._topHudSafeBottom();
+    const topPx = Math.max(hudB > 0 ? hudB : H * 0.25, H * 0.12) + 14;
+    const botPx = H - this._bossBottomSafePx(H);
+    const focusR = 34;
+    const availPx = Math.max(60, botPx - topPx);
+    const worldSpan = Math.max(120, Math.abs(focus.y - boss.y) + ext.top + ext.bottom + focusR);
+    const fitZoom = clamp(availPx / worldSpan, 0.30, z);
+    const effZ = Math.min(z, fitZoom);
+    const minTop = boss.y - ext.top - topPx / effZ;          // view top that puts boss top at topPx
+    const maxTop = focus.y + focusR - botPx / effZ;          // view top that keeps player above botPx
+    const top = Math.min(minTop, maxTop);
+    return { ty: top + (H / effZ) * 0.5, zoom: fitZoom };
+  }
+
   // ===== HALF-RES SLIDING-WINDOW PIXEL SCAR CHUNKS (0.5x = 256x256, cap 20) =====
   _resetScars(key) {
     this.scarChunks.clear();
@@ -6828,7 +6901,8 @@ class OutpostRenderer {
     }
 
     let targetZoom = H < 740 ? clamp(H / 780, 0.50, 1.0) : 1.0;
-    const shortBoss = !!(boss && focus && H <= 560);
+    // HUD-aware boss framing applies on all viewport heights (was short screens only, H <= 560).
+    const shortBoss = !!(boss && focus);
     if (boss && focus) {
       const spanY = Math.abs(focus.y - boss.y) + 260;
       if (spanY > H / targetZoom) targetZoom = clamp(H / spanY, 0.45, targetZoom);
@@ -6877,7 +6951,7 @@ class OutpostRenderer {
         const minBossY = boss.y - 90;
         if (ty - halfH > minBossY) ty = clamp(minBossY + halfH, halfH, WORLD_H - halfH);
         if (shortBoss) {
-          const f = this._shortBossFrame(boss, focus, H, z);
+          const f = this._bossHudFrame(boss, focus, H, z);
           ty = f.ty;
           this._shortBossZoomTarget = f.zoom;
         }
@@ -6897,6 +6971,7 @@ class OutpostRenderer {
     let oy = Math.round(this.camY - effH * 0.5 + shakeY);
     if (effW < WORLD_W) ox = clamp(ox, 0, Math.max(0, Math.round(WORLD_W - effW)));
     if (!shortBoss) oy = clamp(oy, 0, Math.max(0, Math.round(WORLD_H - effH)));
+    else oy = Math.min(oy, Math.max(0, Math.round(WORLD_H - effH)));
 
     // --- 1. RENDER WORLD INTO CRISP 2x PIXEL BUFFER ---
     const wCtx = this.worldCtx;
@@ -6987,7 +7062,9 @@ class OutpostRenderer {
   _drawTerrain(ctx, sim, ox, oy, W, H, boss) {
     const theme = sim.mission.theme || 'coastal';
     ctx.fillStyle = this.patterns[theme] || this.patterns.coastal;
-    ctx.fillRect(Math.max(0, ox - 24), Math.max(0, oy - 24), Math.min(WORLD_W, W + 48), Math.min(WORLD_H, H + 48));
+    // Fill the whole visible view (including any margin past the world edge during boss framing)
+    // with the mission ground pattern so no dark void bands show beside/above the battlefield.
+    ctx.fillRect(ox - 24, oy - 24, W + 48, H + 48);
 
     // Subtle per-sector atmospheric ground tint for 6 named sectors
     if (sim.sectors && sim.sectors.length) {
@@ -8108,13 +8185,18 @@ class OutpostRenderer {
     this.lastAllyMarkers = allyMarkers;
     if (!targets.length) return;
     const cx = this.viewW * 0.5, cy = this.viewH * 0.5, pad = 46;
+    // Top-edge (north-pointing) markers must clear the live top-HUD bottom. Arrow tip extends
+    // 16 px from its center along its heading; keep the whole arrow below the HUD + 8 px gap.
+    const topInset = Math.max(pad, this._topHudSafeBottom() + 16 + 8);
     const off = targets.filter(t => t.x < ox || t.x > ox + W || t.y < oy || t.y > oy + H).slice(0, 5);
     for (const t of off) {
       const ang = Math.atan2(t.y - (oy + cy), t.x - (ox + cx));
       const rx = cx - pad, ry = cy - pad;
       const cos = Math.cos(ang), sin = Math.sin(ang);
       const k = Math.min(Math.abs(rx / (cos || 0.0001)), Math.abs(ry / (sin || 0.0001)));
-      const ax = cx + cos * k, ay = cy + sin * k;
+      const ax = cx + cos * k;
+      let ay = cy + sin * k;
+      if (sin < -0.2 && ay < topInset) ay = topInset;
       ctx.save();
       ctx.translate(ax, ay);
       ctx.rotate(ang);

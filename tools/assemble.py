@@ -14,6 +14,7 @@ JS_FILES = [
     "audio.js",
     "map.js",
     "sim.js",
+    "sprites.js",
     "render.js",
     "net.js",
     "main.js",

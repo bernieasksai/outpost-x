@@ -29,6 +29,8 @@
     touch-action: none;
   }
   #gameCanvas {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
     position: fixed; inset: 0; width: 100vw; height: 100vh; display: block;
     cursor: crosshair;
   }
@@ -352,7 +354,7 @@
   .veh-preview-row {
     display: flex; align-items: center; gap: 8px; margin-bottom: 4px;
   }
-  .veh-preview {
+  .veh-preview { image-rendering: pixelated; image-rendering: crisp-edges;
     width: 58px; height: 44px; flex: 0 0 auto;
     background: #0b1018; border: 1px solid #334155; border-radius: 7px;
   }
